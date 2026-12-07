@@ -41,6 +41,9 @@ public class CounterService {
     SRTDishRepository dishRepository;
 
     @Inject
+    StationService stationService;
+
+    @Inject
     OrderSettings settings;
 
     private PricingCalculator pricing;
@@ -71,6 +74,7 @@ public class CounterService {
 
         SRTOrder order = OrderAssembler.assemble(new OrderAssembler.Customer(name, null, null, phone),
                 priced, source, type, businessDate, orderNumber, now.format(TIME_FORMAT), null);
+        stationService.stamp(order.getItems());
         order.setTableNumber(table);
         try {
             SRTOrder saved = orderRepository.saveNewOrder(order);
@@ -111,6 +115,7 @@ public class CounterService {
         CounterOrderPolicy.requireVersion(order, orderVersion);
         PricingCalculator.PricedOrder priced = pricing.price(items, dishRepository::getDishById);
         List<SRTOrder.OrderItem> lines = OrderAssembler.toLines(priced);
+        stationService.stamp(lines);
         return guarded(() -> orderRepository.replaceItems(sk, order.getOrderVersion(), lines,
                 priced.subtotal(), priced.tax(), priced.total()), order, "items changed");
     }

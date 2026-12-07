@@ -65,4 +65,52 @@ class KitchenOrderTest {
         order.setItems(Arrays.asList(old));
         assertEquals("PENDING", KitchenOrder.from(order).items().get(0).itemStatus());
     }
+
+    private static OrderItem line(String lineId, String stationId) {
+        OrderItem item = new OrderItem();
+        item.setLineId(lineId);
+        item.setName("Dish " + lineId);
+        item.setQuantity(1);
+        item.setStationId(stationId);
+        return item;
+    }
+
+    private static SRTOrder mixedOrder() {
+        SRTOrder order = new SRTOrder();
+        order.setSk("2026-11-08_SRT-002");
+        order.setItems(List.of(line("L1", "apps"), line("L2", "grill"), line("L3", null)));
+        return order;
+    }
+
+    @Test
+    void aStationSeesOnlyItsOwnLines() {
+        StationRouter.Station apps = new StationRouter.Station("apps", false, List.of("Appetizers"));
+
+        KitchenOrder view = KitchenOrder.forStation(mixedOrder(), apps);
+
+        assertEquals(1, view.items().size());
+        assertEquals("L1", view.items().get(0).lineId());
+        assertEquals("apps", view.items().get(0).stationId());
+    }
+
+    @Test
+    void aShowAllStationSeesEveryLineIncludingUnassigned() {
+        StationRouter.Station main = new StationRouter.Station("main", true, List.of());
+
+        KitchenOrder view = KitchenOrder.forStation(mixedOrder(), main);
+
+        assertEquals(3, view.items().size());
+    }
+
+    @Test
+    void aStationWithNoMatchingLinesGetsAnEmptyTicket() {
+        StationRouter.Station bar = new StationRouter.Station("bar", false, List.of("Drinks"));
+
+        assertEquals(0, KitchenOrder.forStation(mixedOrder(), bar).items().size());
+    }
+
+    @Test
+    void withoutAStationEveryLineIsShown() {
+        assertEquals(3, KitchenOrder.from(mixedOrder()).items().size());
+    }
 }

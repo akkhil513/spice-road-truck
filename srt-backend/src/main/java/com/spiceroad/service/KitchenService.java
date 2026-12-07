@@ -33,6 +33,9 @@ public class KitchenService {
     @Inject
     OrderSettings settings;
 
+    @Inject
+    StationService stationService;
+
     private Clock clock;
 
     @PostConstruct
@@ -43,9 +46,13 @@ public class KitchenService {
     /**
      * Active tickets: open orders already sent to the kitchen, oldest first. With
      * {@code completed} the finished (completed or cancelled) kitchen orders of one business
-     * day instead, newest first.
+     * day instead, newest first. With a {@code stationId} each ticket shows only that station's
+     * lines and tickets with none of its lines are left out.
      */
-    public List<KitchenOrder> getKitchenOrders(boolean completed, String date, Integer limit, String after) {
+    public List<KitchenOrder> getKitchenOrders(boolean completed, String date, Integer limit, String after,
+                                               String stationId) {
+        StationRouter.Station station = stationId == null || stationId.isBlank()
+                ? null : stationService.routingStation(stationId.trim());
         int pageSize = OrderService.pageSize(limit);
         List<SRTOrder> orders;
         if (completed) {
@@ -58,7 +65,13 @@ public class KitchenService {
         } else {
             orders = orderRepository.getOpenOrders(pageSize, after, true);
         }
-        return orders.stream().map(KitchenOrder::from).toList();
+        if (station == null) {
+            return orders.stream().map(KitchenOrder::from).toList();
+        }
+        return orders.stream()
+                .map(o -> KitchenOrder.forStation(o, station))
+                .filter(k -> !k.items().isEmpty())
+                .toList();
     }
 
     public KitchenOrder setItemStatus(String sk, String lineId, String fromValue, String toValue) {

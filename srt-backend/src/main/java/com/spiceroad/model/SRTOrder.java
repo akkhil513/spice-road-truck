@@ -129,6 +129,14 @@ public class SRTOrder {
         private int quantity;
         private String lineId;
         private String itemStatus;
+        private String category;
+        private String stationId;
+
+        @DynamoDbAttribute("category")
+        public String getCategory() { return category; }
+
+        @DynamoDbAttribute("stationId")
+        public String getStationId() { return stationId; }
 
         @DynamoDbAttribute("id")
         public String getId() { return id; }

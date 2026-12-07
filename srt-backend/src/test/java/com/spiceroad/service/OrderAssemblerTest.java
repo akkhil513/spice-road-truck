@@ -33,6 +33,27 @@ class OrderAssemblerTest {
     }
 
     @Test
+    void keepsCategoryAndStationOnEveryKitchenLine() {
+        OrderItem routed = priced("dish-1", "Chicken Tikka", 7.99, 1);
+        routed.setCategory("Appetizers");
+        routed.setStationId("apps");
+        OrderItem unrouted = priced("dish-2", "Falooda", 6.99, 1);
+        unrouted.setCategory("Desserts");
+        PricingCalculator.PricedOrder pricedOrder = new PricingCalculator.PricedOrder(
+                List.of(routed, unrouted),
+                new BigDecimal("14.98"), new BigDecimal("1.20"), new BigDecimal("16.18"));
+
+        List<OrderItem> lines = OrderAssembler.toLines(pricedOrder);
+
+        assertEquals("Appetizers", lines.get(0).getCategory());
+        assertEquals("apps", lines.get(0).getStationId());
+        assertEquals("Desserts", lines.get(1).getCategory());
+        assertNull(lines.get(1).getStationId());
+        assertEquals("L1", lines.get(0).getLineId());
+        assertEquals("L2", lines.get(1).getLineId());
+    }
+
+    @Test
     void setsKeysAndNumbering() {
         SRTOrder order = assemble(OrderSource.UBEREATS, OrderType.TO_GO);
         assertEquals("ORDER", order.getPk());

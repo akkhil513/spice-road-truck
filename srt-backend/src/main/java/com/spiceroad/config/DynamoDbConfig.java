@@ -5,6 +5,7 @@ import com.spiceroad.model.SRTDish;
 import com.spiceroad.model.SRTOrder;
 import com.spiceroad.model.SRTOrder.OrderItem;
 import com.spiceroad.model.SRTOrder.Payment;
+import com.spiceroad.model.SRTStation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Produces;
@@ -56,6 +57,10 @@ public class DynamoDbConfig {
             .addAttribute(String.class, a -> a.name("itemStatus")
                     .getter(OrderItem::getItemStatus)
                     .setter(OrderItem::setItemStatus))
+            .addAttribute(String.class, a -> a.name("category")
+                    .getter(OrderItem::getCategory).setter(OrderItem::setCategory))
+            .addAttribute(String.class, a -> a.name("stationId")
+                    .getter(OrderItem::getStationId).setter(OrderItem::setStationId))
             .build();
 
     /** Order lines as a DynamoDB list, for conditional updates that replace the items. */
@@ -205,6 +210,36 @@ public class DynamoDbConfig {
                     .setter(SRTDish::setImageUrl))
             .build();
 
+    private static final TableSchema<SRTStation> STATION_TABLE_SCHEMA = StaticTableSchema.builder(SRTStation.class)
+            .newItemSupplier(SRTStation::new)
+            .addAttribute(String.class, a -> a.name("pk")
+                    .getter(SRTStation::getPk)
+                    .setter(SRTStation::setPk)
+                    .tags(StaticAttributeTags.primaryPartitionKey()))
+            .addAttribute(String.class, a -> a.name("sk")
+                    .getter(SRTStation::getSk)
+                    .setter(SRTStation::setSk)
+                    .tags(StaticAttributeTags.primarySortKey()))
+            .addAttribute(String.class, a -> a.name("id")
+                    .getter(SRTStation::getId)
+                    .setter(SRTStation::setId))
+            .addAttribute(String.class, a -> a.name("name")
+                    .getter(SRTStation::getName)
+                    .setter(SRTStation::setName))
+            .addAttribute(EnhancedType.listOf(String.class), a -> a.name("categories")
+                    .getter(SRTStation::getCategories)
+                    .setter(SRTStation::setCategories))
+            .addAttribute(Boolean.class, a -> a.name("showAll")
+                    .getter(SRTStation::isShowAll)
+                    .setter(SRTStation::setShowAll))
+            .addAttribute(Integer.class, a -> a.name("sortOrder")
+                    .getter(SRTStation::getSortOrder)
+                    .setter(SRTStation::setSortOrder))
+            .addAttribute(Integer.class, a -> a.name("entityVersion")
+                    .getter(SRTStation::getEntityVersion)
+                    .setter(SRTStation::setEntityVersion))
+            .build();
+
     @Inject
     DynamoDbClient dynamoDbClient;
 
@@ -220,5 +255,11 @@ public class DynamoDbConfig {
     @ApplicationScoped
     public DynamoDbTable<SRTDish> dishTable(DynamoDbEnhancedClient enhancedClient, SrtTables tables) {
         return enhancedClient.table(tables.table(), DISH_TABLE_SCHEMA);
+    }
+
+    @Produces
+    @ApplicationScoped
+    public DynamoDbTable<SRTStation> stationTable(DynamoDbEnhancedClient enhancedClient, SrtTables tables) {
+        return enhancedClient.table(tables.table(), STATION_TABLE_SCHEMA);
     }
 }

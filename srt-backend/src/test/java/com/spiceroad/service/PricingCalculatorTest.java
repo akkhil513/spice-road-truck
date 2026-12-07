@@ -19,9 +19,11 @@ class PricingCalculatorTest {
 
     private static SRTDish dish(String id, String name, double price) {
         SRTDish d = new SRTDish();
+        d.setCategory("Appetizers");
         d.setId(id);
         d.setName(name);
         d.setPrice(price);
+        d.setCategory("Appetizers");
         return d;
     }
 
@@ -39,6 +41,14 @@ class PricingCalculatorTest {
         i.setName("client says this");
         i.setPrice(0.01);
         return i;
+    }
+
+    @Test
+    void copiesTheDishCategoryOntoEachPricedLine() {
+        var result = calculator.price(List.of(line("dish-1", 1), line("dish-2", 1)), lookup);
+
+        assertEquals("Appetizers", result.items().get(0).getCategory());
+        assertEquals("Appetizers", result.items().get(1).getCategory());
     }
 
     @Test

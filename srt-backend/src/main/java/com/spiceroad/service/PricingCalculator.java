@@ -76,6 +76,7 @@ public final class PricingCalculator {
             item.setName(dish.getName());
             item.setPrice(unitPrice.doubleValue());
             item.setQuantity(entry.getValue());
+            item.setCategory(dish.getCategory());
             priced.add(item);
             subtotal = subtotal.add(unitPrice.multiply(BigDecimal.valueOf(entry.getValue())));
         }

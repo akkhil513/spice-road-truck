@@ -80,6 +80,8 @@ public final class OrderAssembler {
             item.setLineId("L" + line++);
             item.setItemStatus(ItemStatus.PENDING.name());
             items.add(item);
+            item.setCategory(pricedItem.getCategory());
+            item.setStationId(pricedItem.getStationId());
         }
         return items;
     }

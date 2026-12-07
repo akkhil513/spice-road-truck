@@ -32,8 +32,9 @@ public class KitchenResource {
     public Response getOrders(@QueryParam("completed") boolean completed,
                               @QueryParam("date") String date,
                               @QueryParam("limit") Integer limit,
-                              @QueryParam("after") String after) {
-        return Response.ok(kitchenService.getKitchenOrders(completed, date, limit, after)).build();
+                              @QueryParam("after") String after,
+                              @QueryParam("station") String station) {
+        return Response.ok(kitchenService.getKitchenOrders(completed, date, limit, after, station)).build();
     }
 
     /** Tick, clear or recall one item. Body: {"from":"PENDING","to":"TICKED"}. */

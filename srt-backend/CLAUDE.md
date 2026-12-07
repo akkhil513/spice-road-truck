@@ -67,6 +67,15 @@ All under `/srt/v1/counter/orders`, JWT + `@RolesAllowed(admin, manager, staff)`
 - Nine new JWT routes in `template.yaml` must be deployed before the new code is used (`./deploy.sh` does both).
 - Dine-in cannot be sent until payments exist (P1.5).
 
+## Kitchen stations (P1.4 part 1)
+Stations are data, not code: each restaurant defines its own. `pk=STATION`, `sk=station-N` (`SRTStation`, `SRTStationRepository`, ids from the `COUNTER/station-counter` item). Rules live in the pure `StationRouter` (routing, `canSee`, `validate`) and `StationPolicy` (input cleaning); `StationService` validates the whole candidate set before every save.
+- `/srt/v1/stations`: GET (admin, manager, staff); POST, PUT `/{id}`, DELETE `/{id}` (admin, manager). Body `{name, categories[], showAll, sortOrder}`; server owns id, keys and `entityVersion`.
+- Rules: a category belongs to at most one station (case and spaces ignored); a `showAll` station lists no categories and never owns one; max 10 stations, 20 categories each, 40-char names (constants in `StationRouter` / `StationPolicy`).
+- Every order line stores `category` (copied from the dish at creation) and `stationId` (stamped by `StationService.stamp` in `OrderService.placeOrder`, `CounterService.create` and `replaceItems`, so every source routes the same). No matching station = `stationId` null, shown only on show-all screens. If stations cannot be read, the order is still saved unrouted (logged as an error).
+- `GET /kitchen/orders?station=<id>` returns only that station's lines (`KitchenOrder.forStation`) and drops tickets with none; unknown id = 404. This is a FILTER, not security: enforcement comes with station PIN login (next step). Order READY still means all lines CLEARED across every station.
+- Known gaps: two admins saving at the same moment could both pass the overlap check (no transaction); the filter runs after the page is read, so a station may get fewer than `limit` tickets; deleting a station leaves in-flight lines visible only on show-all screens.
+- Four new JWT routes in `template.yaml` must be deployed before the new code is used.
+
 ## Decision: API definition
 - Routes stay as `AWS::ApiGatewayV2::Route` resources in `template.yaml` on the live `si` stack (switching an existing API to an imported OpenAPI body risks the routes and the CLI-made custom domain mapping).
 - When the real dev and prod stacks are created, move to an `openapi.yaml` pulled in with `Fn::Transform: AWS::Include` (needs `aws cloudformation package` in `deploy.sh`), and generate the Postman collection and UI client types from it.

@@ -42,6 +42,9 @@ public class OrderService {
     SRTDishRepository dishRepository;
 
     @Inject
+    StationService stationService;
+
+    @Inject
     OrderSettings settings;
 
     private PricingCalculator pricing;
@@ -80,6 +83,7 @@ public class OrderService {
                 new OrderAssembler.Customer(name, email, cardLast4, phone),
                 priced, source, OrderType.TO_GO, businessDate, orderNumber, now.format(TIME_FORMAT),
                 now.toInstant().toString());
+        stationService.stamp(order.getItems());
 
         try {
             SRTOrder saved = orderRepository.saveNewOrder(order);
