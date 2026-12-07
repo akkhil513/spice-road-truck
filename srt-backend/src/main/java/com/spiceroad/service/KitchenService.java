@@ -3,11 +3,13 @@ package com.spiceroad.service;
 import com.spiceroad.config.OrderSettings;
 import com.spiceroad.model.SRTOrder;
 import com.spiceroad.repository.SRTOrderRepository;
+import com.spiceroad.security.StationScope;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -74,7 +76,9 @@ public class KitchenService {
                 .toList();
     }
 
-    public KitchenOrder setItemStatus(String sk, String lineId, String fromValue, String toValue) {
+    /** {@code scopedStation} is the station a station-screen session is tied to (null otherwise); it may only touch its own lines. */
+    public KitchenOrder setItemStatus(String sk, String lineId, String fromValue, String toValue,
+                                      String scopedStation) {
         if (sk == null || !ORDER_KEY.matcher(sk).matches()) {
             throw new BadRequestException("Order key is not valid");
         }
@@ -94,13 +98,22 @@ public class KitchenService {
         if (current == null) {
             throw new NotFoundException("Order not found");
         }
+        if (scopedStation != null) {
+            boolean allowed = current.getItems() != null && current.getItems().stream()
+                    .anyMatch(i -> lineId.equals(i.getLineId()) && StationScope.canTouchLine(scopedStation, i.getStationId()));
+            if (!allowed) {
+                throw new ForbiddenException("This item belongs to another station");
+            }
+        }
         ItemTransition.Plan plan = ItemTransition.plan(current, lineId, from, to);
         try {
             SRTOrder updated = orderRepository.updateItemStatus(sk, plan.index(), lineId, from.name(), to.name(),
                     plan.seenOrderStatus().name(), plan.newOrderStatus().name(), plan.seenRevision());
             LOG.infof("Order %s item %s: %s -> %s (order %s)", current.getOrderNumber(), lineId, from, to,
                     plan.newOrderStatus());
-            return KitchenOrder.from(updated);
+            // A station screen only gets back its own station's lines.
+            return scopedStation == null ? KitchenOrder.from(updated)
+                    : KitchenOrder.forStation(updated, stationService.routingStation(scopedStation));
         } catch (ConditionalCheckFailedException e) {
             throw new ClientErrorException("Item was changed on another screen, please refresh", Response.Status.CONFLICT);
         }

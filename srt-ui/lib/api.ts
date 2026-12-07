@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://api.spiceroadtruck.com' || 'https://00kc81ki01.execute-api.us-east-1.amazonaws.com';
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://api.spiceroadtruck.com' || 'https://00kc81ki01.execute-api.us-east-1.amazonaws.com';
 
 export interface Dish {
   id?: string;

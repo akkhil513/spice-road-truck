@@ -1,8 +1,7 @@
 import type { Metadata } from 'next';
 import { DM_Sans, Bricolage_Grotesque } from 'next/font/google';
 import './globals.css';
-import Navbar from '@/components/Navbar';
-import Footer from '@/components/Footer';
+import Chrome from '@/components/Chrome';
 import { AuthProvider } from '@/lib/authContext';
 import { CartProvider } from '@/lib/cartContext';
 
@@ -20,9 +19,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <body className={`${bodyFont.variable} ${headingFont.variable} antialiased`}>
                 <AuthProvider>
                     <CartProvider>
-                        <Navbar />
-                        {children}
-                        <Footer />
+                        <Chrome>{children}</Chrome>
                     </CartProvider>
                 </AuthProvider>
             </body>

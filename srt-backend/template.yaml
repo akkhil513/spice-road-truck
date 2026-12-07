@@ -38,6 +38,10 @@ Resources:
       BillingMode: PAY_PER_REQUEST
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
+      # PIN sessions and login-lockout records carry expiresAt (epoch seconds) and are removed after it
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
       AttributeDefinitions:
         - { AttributeName: pk, AttributeType: S }
         - { AttributeName: sk, AttributeType: S }
@@ -121,6 +125,8 @@ Resources:
           SRT_TABLE: !Ref DataTable
           SRT_TAX_RATE: !Ref TaxRate
           SRT_TIMEZONE: America/New_York
+          # Secret key for PIN hashing. Create it once per environment (see CLAUDE.md, PIN login).
+          SRT_PIN_PEPPER: !Sub '{{resolve:ssm:/srt/${Environment}/pin-pepper}}'
           ENVIRONMENT: !Ref Environment
 
   ApiGateway:
@@ -233,14 +239,16 @@ Resources:
       AuthorizationType: JWT
       AuthorizerId: !Ref CognitoAuthorizer
 
+  # ── PIN-session routes: API Gateway lets the request through (NONE); the Lambda checks the PIN
+  # session token on every request and answers 401 without one. Keep these as NONE, a JWT
+  # authorizer here would reject PIN tokens.
   GetKitchenOrdersRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
       ApiId: !Ref ApiGateway
       RouteKey: 'GET /srt/v1/kitchen/orders'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PutKitchenItemStatusRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -248,8 +256,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'PUT /srt/v1/kitchen/orders/{sk}/items/{lineId}/status'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PostCounterOrderRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -257,8 +264,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'POST /srt/v1/counter/orders'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   GetCounterOrdersRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -266,8 +272,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'GET /srt/v1/counter/orders'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   GetCounterOrderRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -275,8 +280,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'GET /srt/v1/counter/orders/{sk}'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PutCounterOrderItemsRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -284,8 +288,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'PUT /srt/v1/counter/orders/{sk}/items'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PostCounterOrderHoldRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -293,8 +296,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'POST /srt/v1/counter/orders/{sk}/hold'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PostCounterOrderResumeRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -302,8 +304,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'POST /srt/v1/counter/orders/{sk}/resume'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PostCounterOrderSendRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -311,8 +312,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'POST /srt/v1/counter/orders/{sk}/send'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PostCounterOrderDiscardRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -320,8 +320,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'POST /srt/v1/counter/orders/{sk}/discard'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   PostCounterOrderPickupRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -329,8 +328,7 @@ Resources:
       ApiId: !Ref ApiGateway
       RouteKey: 'POST /srt/v1/counter/orders/{sk}/pickup'
       Target: !Sub integrations/${LambdaIntegration}
-      AuthorizationType: JWT
-      AuthorizerId: !Ref CognitoAuthorizer
+      AuthorizationType: NONE
 
   GetStationsRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -368,12 +366,139 @@ Resources:
       AuthorizationType: JWT
       AuthorizerId: !Ref CognitoAuthorizer
 
+  # ── PIN login (session token is checked in the Lambda; login itself is open and throttled) ──
+  PostAuthPinRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'POST /srt/v1/auth/pin'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  PostAuthLogoutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'POST /srt/v1/auth/logout'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  GetAuthMeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'GET /srt/v1/auth/me'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  PutPosMePinRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'PUT /srt/v1/pos/me/pin'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  # ── Staff accounts from a POS screen (manager or admin PIN session) ──
+  GetPosStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'GET /srt/v1/pos/staff'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  PostPosStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'POST /srt/v1/pos/staff'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  PutPosStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'PUT /srt/v1/pos/staff/{id}'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  DeletePosStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'DELETE /srt/v1/pos/staff/{id}'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  PutPosStaffPinRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'PUT /srt/v1/pos/staff/{id}/pin'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: NONE
+
+  # ── Staff accounts from the website admin page (Cognito admin or manager) ──
+  GetStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'GET /srt/v1/staff'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  PostStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'POST /srt/v1/staff'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  PutStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'PUT /srt/v1/staff/{id}'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  DeleteStaffRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'DELETE /srt/v1/staff/{id}'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  PutStaffPinRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiGateway
+      RouteKey: 'PUT /srt/v1/staff/{id}/pin'
+      Target: !Sub integrations/${LambdaIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
   ApiStage:
     Type: AWS::ApiGatewayV2::Stage
+    # The stage's route settings name this route, so the route must exist before the stage is updated
+    DependsOn: PostAuthPinRoute
     Properties:
       ApiId: !Ref ApiGateway
       StageName: '$default'
       AutoDeploy: true
+      RouteSettings:
+        # Whole-API ceiling on PIN guesses: 1 per second sustained, bursts of 3
+        'POST /srt/v1/auth/pin':
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 3
 
   LambdaPermission:
     Type: AWS::Lambda::Permission

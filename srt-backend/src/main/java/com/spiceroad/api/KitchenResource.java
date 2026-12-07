@@ -1,6 +1,8 @@
 package com.spiceroad.api;
 
+import com.spiceroad.security.StationScope;
 import com.spiceroad.service.KitchenService;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
@@ -26,6 +28,14 @@ public class KitchenResource {
     @Inject
     KitchenService kitchenService;
 
+    @Inject
+    SecurityIdentity identity;
+
+    /** The station this session is tied to, or null if it may use every station. */
+    private String scopedStation() {
+        return identity.getAttribute(StationScope.ATTRIBUTE);
+    }
+
     /** Open tickets for the kitchen screen; {@code completed=true} lists finished ones instead. */
     @GET
     @RolesAllowed({ADMIN, MANAGER, STAFF})
@@ -34,7 +44,8 @@ public class KitchenResource {
                               @QueryParam("limit") Integer limit,
                               @QueryParam("after") String after,
                               @QueryParam("station") String station) {
-        return Response.ok(kitchenService.getKitchenOrders(completed, date, limit, after, station)).build();
+        return Response.ok(kitchenService.getKitchenOrders(completed, date, limit, after,
+                StationScope.effectiveStation(station, scopedStation()))).build();
     }
 
     /** Tick, clear or recall one item. Body: {"from":"PENDING","to":"TICKED"}. */
@@ -47,6 +58,6 @@ public class KitchenResource {
         if (body == null) {
             throw new BadRequestException("from and to are required");
         }
-        return Response.ok(kitchenService.setItemStatus(sk, lineId, body.get("from"), body.get("to"))).build();
+        return Response.ok(kitchenService.setItemStatus(sk, lineId, body.get("from"), body.get("to"), scopedStation())).build();
     }
 }
