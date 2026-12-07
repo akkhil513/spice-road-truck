@@ -1,359 +1,340 @@
 'use client';
 
 import { useState } from 'react';
-import { useCart } from '@/lib/cartContext';
 import Link from 'next/link';
+import { Minus, Plus, Printer, TriangleAlert, X } from 'lucide-react';
+import { CartItem, useCart } from '@/lib/cartContext';
+import PageHeader from '@/components/PageHeader';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://api.spiceroadtruck.com';
+
+// These mirror server settings (srt.orders.max-lines, srt.orders.max-quantity, srt.orders.tax-rate).
+// The server enforces them and prices every order itself. The tax shown before ordering is only an estimate.
+const MAX_LINES = 25;
+const MAX_QUANTITY = 20;
+const ESTIMATED_TAX_RATE = 0.08;
+
+type Step = 'cart' | 'details' | 'receipt';
+
+interface PlacedOrder {
+  orderNumber: string;
+  items: { name: string; price: number; quantity: number }[];
+  subtotal: number;
+  tax: number;
+  grandTotal: number;
+  placedAt: string;
+}
+
+interface OrderResponse {
+  orderNumber: string;
+  items: { name: string; price: number; quantity: number }[];
+  subtotal: number;
+  tax: number;
+  grandTotal: number;
+}
+
+function isOrderResponse(value: unknown): value is OrderResponse {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.orderNumber === 'string' && v.orderNumber !== ''
+    && Array.isArray(v.items)
+    && typeof v.subtotal === 'number' && typeof v.tax === 'number' && typeof v.grandTotal === 'number';
+}
+
+/** The server's reason for a rejected order, when it sent a short plain one. */
+async function rejectionMessage(res: Response): Promise<string> {
+  const fallback = 'The order could not be placed. Check your order and try again';
+  if (res.status !== 400 && res.status !== 409) return fallback;
+  try {
+    const text = (await res.text()).trim();
+    if (!text) return fallback;
+    try {
+      const body: unknown = JSON.parse(text);
+      const message = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).message : undefined;
+      if (typeof message === 'string' && message.length > 0 && message.length < 200) return message;
+    } catch {
+      if (text.length < 200 && !text.startsWith('<')) return text;
+    }
+  } catch {
+    // Unreadable body: use the fallback.
+  }
+  return fallback;
+}
+
+const money = (value: number) => `$${value.toFixed(2)}`;
+
+const iconProps = { size: 16, strokeWidth: 1.5 } as const;
+const fieldClass =
+  'h-11 w-full rounded-control border border-line bg-card px-3 text-[15px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none';
+const primaryButton =
+  'inline-flex h-11 items-center justify-center gap-2 rounded-control bg-accent px-6 text-[15px] font-medium text-white transition-colors duration-150 ease-[var(--ease-out)] hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-60';
+const secondaryButton =
+  'inline-flex h-11 items-center justify-center gap-2 rounded-control border border-line bg-card px-6 text-[15px] font-medium text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised';
+const stepButton =
+  'flex h-9 w-9 items-center justify-center rounded-control border border-line bg-card text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised disabled:cursor-not-allowed disabled:opacity-40';
+
+const STEPS: { id: Step; label: string }[] = [
+  { id: 'cart', label: 'Cart' },
+  { id: 'details', label: 'Your details' },
+  { id: 'receipt', label: 'Confirmation' },
+];
+
+function Rule() {
+  return <div className="my-4 border-t border-dashed border-ink/20" />;
+}
+
+function Ticket({ title, lines, subtotal, tax, total, taxEstimated, children }: {
+  title: string;
+  lines: { name: string; price: number; quantity: number }[];
+  subtotal: number;
+  tax: number;
+  total: number;
+  taxEstimated: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-card border border-line bg-card p-5">
+      <p className="font-mono text-xs text-ink-3">{title}</p>
+      <Rule />
+      <ul className="space-y-2 text-[13px]">
+        {lines.map((line, i) => (
+          <li key={i} className="flex justify-between gap-3">
+            <span className="text-ink">{line.name} <span className="text-ink-3">x {line.quantity}</span></span>
+            <span className="tabular-nums text-ink-2">{money(line.price * line.quantity)}</span>
+          </li>
+        ))}
+      </ul>
+      <Rule />
+      <div className="space-y-1 text-[13px] text-ink-2">
+        <div className="flex justify-between"><span>Subtotal</span><span className="tabular-nums">{money(subtotal)}</span></div>
+        <div className="flex justify-between">
+          <span>{taxEstimated ? 'Tax (estimated)' : 'Tax'}</span><span className="tabular-nums">{money(tax)}</span>
+        </div>
+      </div>
+      <Rule />
+      <div className="flex justify-between text-base font-medium text-ink">
+        <span>Total</span><span className="tabular-nums">{money(total)}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
 
 export default function OrderPage() {
-    const { items, updateQuantity, removeItem, total, totalItems, clearCart } = useCart();
-    const [step, setStep] = useState<'cart' | 'payment' | 'receipt'>('cart');
-    const [form, setForm] = useState({ name: '', email: '', card: '', expiry: '', cvv: '' });
-    const tax = total * 0.08;
-    const grandTotal = total + tax;
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState('');
-    const [lastOrderItems, setLastOrderItems] = useState<typeof items>([]);
-    const [lastTotal, setLastTotal] = useState(0);
-    const [lastTax, setLastTax] = useState(0);
-    const [lastGrandTotal, setLastGrandTotal] = useState(0);
-    const [orderNumber, setOrderNumber] = useState('');
-    const [orderDate, setOrderDate] = useState('');
+  const { items, updateQuantity, removeItem, total, totalItems, clearCart } = useCart();
+  const [step, setStep] = useState<Step>('cart');
+  const [form, setForm] = useState({ name: '', email: '' });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [placed, setPlaced] = useState<PlacedOrder | null>(null);
 
-    const handlePayment = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setLoading(true);
-        setError('');
+  const estimatedTax = total * ESTIMATED_TAX_RATE;
+  const estimatedTotal = total + estimatedTax;
+  const tooManyLines = items.length > MAX_LINES;
 
-        try {
-            const orderPayload = {
-                customerName: form.name,
-                customerEmail: form.email,
-                cardLast4: form.card.replace(/\s/g, '').slice(-4),
-                subtotal: total,
-                tax: tax,
-                grandTotal: grandTotal,
-                items: items.map(i => ({
-                    id: i.id,
-                    name: i.name,
-                    price: i.price,
-                    quantity: i.quantity
-                }))
-            };
+  const placeOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loading) return;
+    setLoading(true);
+    setError('');
 
-            const res = await fetch('https://api.spiceroadtruck.com/srt/v1/orders', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(orderPayload)
-            });
+    try {
+      // Only ids and quantities are sent. The server prices the order from its own menu.
+      const res = await fetch(`${API_BASE}/srt/v1/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: form.name.trim(),
+          customerEmail: form.email.trim(),
+          items: items.map((i: CartItem) => ({ id: i.id, quantity: i.quantity })),
+        }),
+      });
 
-            const savedOrder = await res.json();
+      if (!res.ok) {
+        setError(await rejectionMessage(res));
+        return;
+      }
 
-            // Save everything before clearing cart
-            setLastOrderItems([...items]);
-            setLastTotal(total);
-            setLastTax(tax);
-            setLastGrandTotal(grandTotal);
-            setOrderNumber(savedOrder.orderNumber);
-            setOrderDate(new Date().toLocaleDateString('en-US', {
-                month: 'short', day: 'numeric', year: 'numeric',
-                hour: 'numeric', minute: '2-digit', hour12: true
-            }));
-            clearCart();
-            setStep('receipt');
-        } catch (err) {
-            setError('Failed to place order. Please try again.');
-        } finally {
-            setLoading(false);
-        }
-    };
+      const saved: unknown = await res.json();
+      if (!isOrderResponse(saved)) {
+        setError('The order could not be confirmed. Check your connection and try again');
+        return;
+      }
 
-    const handlePrint = () => window.print();
-
-    if (items.length === 0 && step === 'cart') {
-        return (
-            <div style={{ minHeight: '100vh', background: '#FFF8F0', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
-                <div style={{ fontSize: '64px' }}>🛒</div>
-                <h2 style={{ fontSize: '24px', fontWeight: 700, color: '#1A1A1A' }}>Your cart is empty</h2>
-                <p style={{ color: '#9ca3af' }}>Add some delicious items from our menu</p>
-                <Link href="/menu" style={{ background: '#C0392B', color: '#fff', padding: '12px 28px', borderRadius: '20px', fontWeight: 700, textDecoration: 'none', fontSize: '15px' }}>
-                    Browse Menu
-                </Link>
-            </div>
-        );
+      setPlaced({
+        orderNumber: saved.orderNumber,
+        items: saved.items,
+        subtotal: saved.subtotal,
+        tax: saved.tax,
+        grandTotal: saved.grandTotal,
+        placedAt: new Date().toLocaleString('en-US', {
+          month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+        }),
+      });
+      clearCart();
+      setStep('receipt');
+    } catch {
+      setError('The order could not be placed. Check your connection and try again');
+    } finally {
+      setLoading(false);
     }
+  };
 
-    const inputStyle: React.CSSProperties = {
-        width: '100%',
-        padding: '12px 14px',
-        borderRadius: '8px',
-        border: '1px solid #e5e7eb',
-        fontSize: '14px',
-        outline: 'none',
-        color: '#1A1A1A',
-        background: '#fff',
-        boxSizing: 'border-box',
-    };
-
+  if (items.length === 0 && step !== 'receipt') {
     return (
-        <div style={{ minHeight: '100vh', background: '#FFF8F0', paddingTop: '80px' }}>
-
-            {/* Header */}
-            <div style={{ background: '#1A1A1A', padding: '20px', textAlign: 'center' }}>
-                <h1 style={{ color: '#fff', fontSize: '28px', fontWeight: 800, margin: 0 }}>Order Online</h1>
-                <p style={{ color: 'rgba(255,255,255,0.5)', fontSize: '13px', marginTop: '4px' }}>
-                    Pickup ready in 20-30 minutes
-                </p>
-            </div>
-
-            {/* Step indicator */}
-            <div style={{ background: '#fff', borderBottom: '0.5px solid #e5e7eb', display: 'flex', justifyContent: 'center' }}>
-                {['cart', 'payment', 'receipt'].map((s, i) => (
-                    <div key={s} style={{ padding: '14px 24px', fontSize: '13px', fontWeight: 600, color: step === s ? '#C0392B' : '#9ca3af', borderBottom: step === s ? '2px solid #C0392B' : '2px solid transparent' }}>
-                        {i + 1}. {s.charAt(0).toUpperCase() + s.slice(1)}
-                    </div>
-                ))}
-            </div>
-
-            <div style={{ maxWidth: '900px', margin: '0 auto', padding: '2rem 1rem' }}>
-
-                {/* CART STEP */}
-                {step === 'cart' && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1.5rem' }}>
-                        <div>
-                            <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#1A1A1A', marginBottom: '1rem' }}>
-                                Your Items ({totalItems})
-                            </h2>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                {items.map(item => (
-                                    <div key={item.id} style={{ background: '#fff', borderRadius: '12px', padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '0.5px solid #e5e7eb' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                            <div style={{ width: '48px', height: '48px', background: 'rgba(192,57,43,0.08)', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '22px' }}>
-                                                🍽️
-                                            </div>
-                                            <div>
-                                                <div style={{ fontWeight: 700, color: '#1A1A1A', fontSize: '14px' }}>{item.name}</div>
-                                                <div style={{ color: '#C0392B', fontWeight: 600, fontSize: '13px' }}>${item.price.toFixed(2)} each</div>
-                                            </div>
-                                        </div>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                <button onClick={() => updateQuantity(item.id, item.quantity - 1)}
-                                                    style={{ width: '28px', height: '28px', borderRadius: '6px', border: '1px solid #e5e7eb', background: '#f9fafb', cursor: 'pointer', fontSize: '16px', fontWeight: 700, color: '#1A1A1A', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                    −
-                                                </button>
-                                                <span style={{ fontWeight: 700, fontSize: '14px', minWidth: '20px', textAlign: 'center', color: '#1A1A1A' }}>{item.quantity}</span>
-                                                <button onClick={() => updateQuantity(item.id, item.quantity + 1)}
-                                                    style={{ width: '28px', height: '28px', borderRadius: '6px', border: '1px solid #e5e7eb', background: '#f9fafb', cursor: 'pointer', fontSize: '16px', fontWeight: 700, color: '#1A1A1A', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                    +
-                                                </button>
-                                            </div>
-                                            <div style={{ fontWeight: 700, color: '#1A1A1A', fontSize: '14px', minWidth: '55px', textAlign: 'right' }}>
-                                                ${(item.price * item.quantity).toFixed(2)}
-                                            </div>
-                                            <button onClick={() => removeItem(item.id)}
-                                                style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '16px', padding: '4px' }}>
-                                                ✕
-                                            </button>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                            <Link href="/menu" style={{ display: 'inline-block', marginTop: '16px', color: '#C0392B', fontWeight: 600, fontSize: '14px', textDecoration: 'none' }}>
-                                + Add more items
-                            </Link>
-                        </div>
-
-                        {/* Order summary */}
-                        <div>
-                            <div style={{ background: '#fff', borderRadius: '12px', padding: '20px', border: '0.5px solid #e5e7eb', position: 'sticky', top: '100px' }}>
-                                <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#1A1A1A', marginBottom: '16px' }}>Order Summary</h3>
-                                {items.map(item => (
-                                    <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '8px' }}>
-                                        <span>{item.name} × {item.quantity}</span>
-                                        <span>${(item.price * item.quantity).toFixed(2)}</span>
-                                    </div>
-                                ))}
-                                <div style={{ borderTop: '0.5px solid #e5e7eb', marginTop: '12px', paddingTop: '12px' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '6px' }}>
-                                        <span>Subtotal</span><span>${total.toFixed(2)}</span>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '12px' }}>
-                                        <span>Tax (8%)</span><span>${tax.toFixed(2)}</span>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '16px', fontWeight: 700, color: '#1A1A1A' }}>
-                                        <span>Total</span><span style={{ color: '#C0392B' }}>${grandTotal.toFixed(2)}</span>
-                                    </div>
-                                </div>
-                                <button onClick={() => setStep('payment')}
-                                    style={{ width: '100%', background: '#C0392B', color: '#fff', border: 'none', borderRadius: '10px', padding: '14px', fontSize: '15px', fontWeight: 700, cursor: 'pointer', marginTop: '16px' }}>
-                                    Proceed to Payment →
-                                </button>
-                                <p style={{ fontSize: '11px', color: '#9ca3af', textAlign: 'center', marginTop: '10px' }}>
-                                    🔒 Secure checkout
-                                </p>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {/* PAYMENT STEP */}
-                {step === 'payment' && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1.5rem' }}>
-                        <div>
-                            <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#1A1A1A', marginBottom: '1.5rem' }}>Payment Details</h2>
-                            <form onSubmit={handlePayment} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                                <div style={{ background: '#fff', borderRadius: '12px', padding: '20px', border: '0.5px solid #e5e7eb' }}>
-                                    <h3 style={{ fontSize: '14px', fontWeight: 700, color: '#1A1A1A', marginBottom: '16px' }}>Contact Information</h3>
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px' }}>
-                                        <div>
-                                            <label style={{ fontSize: '12px', color: '#6b7280', fontWeight: 600, display: 'block', marginBottom: '6px' }}>Full Name</label>
-                                            <input style={inputStyle} placeholder="John Smith" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required />
-                                        </div>
-                                        <div>
-                                            <label style={{ fontSize: '12px', color: '#6b7280', fontWeight: 600, display: 'block', marginBottom: '6px' }}>Email</label>
-                                            <input style={inputStyle} type="email" placeholder="john@email.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} required />
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div style={{ background: '#fff', borderRadius: '12px', padding: '20px', border: '0.5px solid #e5e7eb' }}>
-                                    <h3 style={{ fontSize: '14px', fontWeight: 700, color: '#1A1A1A', marginBottom: '16px' }}>Card Details</h3>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                        <div>
-                                            <label style={{ fontSize: '12px', color: '#6b7280', fontWeight: 600, display: 'block', marginBottom: '6px' }}>Card Number</label>
-                                            <input style={inputStyle} placeholder="1234 5678 9012 3456" value={form.card}
-                                                onChange={e => setForm({ ...form, card: e.target.value.replace(/\D/g, '').slice(0, 16).replace(/(.{4})/g, '$1 ').trim() })}
-                                                maxLength={19} required />
-                                        </div>
-                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px' }}>
-                                            <div>
-                                                <label style={{ fontSize: '12px', color: '#6b7280', fontWeight: 600, display: 'block', marginBottom: '6px' }}>Expiry Date</label>
-                                                <input style={inputStyle} placeholder="MM/YY" value={form.expiry}
-                                                    onChange={e => {
-                                                        let v = e.target.value.replace(/\D/g, '').slice(0, 4);
-                                                        if (v.length >= 2) v = v.slice(0, 2) + '/' + v.slice(2);
-                                                        setForm({ ...form, expiry: v });
-                                                    }}
-                                                    maxLength={5} required />
-                                            </div>
-                                            <div>
-                                                <label style={{ fontSize: '12px', color: '#6b7280', fontWeight: 600, display: 'block', marginBottom: '6px' }}>CVV</label>
-                                                <input style={inputStyle} placeholder="123" value={form.cvv}
-                                                    onChange={e => setForm({ ...form, cvv: e.target.value.replace(/\D/g, '').slice(0, 3) })}
-                                                    maxLength={3} required />
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div style={{ marginTop: '12px', background: '#fef9c3', borderRadius: '8px', padding: '10px 12px', fontSize: '12px', color: '#854d0e' }}>
-                                        💡 This is a demo — use any card number
-                                    </div>
-                                </div>
-
-                                {error && (
-                                    <div style={{ background: '#fef2f2', borderRadius: '8px', padding: '12px', fontSize: '13px', color: '#ef4444' }}>
-                                        ⚠️ {error}
-                                    </div>
-                                )}
-
-                                <div style={{ display: 'flex', gap: '12px' }}>
-                                    <button type="button" onClick={() => setStep('cart')}
-                                        style={{ flex: 1, background: '#f3f4f6', color: '#6b7280', border: 'none', borderRadius: '10px', padding: '14px', fontSize: '14px', fontWeight: 600, cursor: 'pointer' }}>
-                                        ← Back
-                                    </button>
-                                    <button type="submit" disabled={loading}
-                                        style={{ flex: 2, background: loading ? '#9ca3af' : '#C0392B', color: '#fff', border: 'none', borderRadius: '10px', padding: '14px', fontSize: '15px', fontWeight: 700, cursor: loading ? 'not-allowed' : 'pointer' }}>
-                                        {loading ? 'Processing...' : `Pay $${grandTotal.toFixed(2)} →`}
-                                    </button>
-                                </div>
-                            </form>
-                        </div>
-
-                        {/* Summary */}
-                        <div>
-                            <div style={{ background: '#fff', borderRadius: '12px', padding: '20px', border: '0.5px solid #e5e7eb', position: 'sticky', top: '100px' }}>
-                                <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#1A1A1A', marginBottom: '16px' }}>Order Summary</h3>
-                                {items.map(item => (
-                                    <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '8px' }}>
-                                        <span>{item.name} × {item.quantity}</span>
-                                        <span>${(item.price * item.quantity).toFixed(2)}</span>
-                                    </div>
-                                ))}
-                                <div style={{ borderTop: '0.5px solid #e5e7eb', marginTop: '12px', paddingTop: '12px' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '6px' }}>
-                                        <span>Subtotal</span><span>${total.toFixed(2)}</span>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '12px' }}>
-                                        <span>Tax (8%)</span><span>${tax.toFixed(2)}</span>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '16px', fontWeight: 700, color: '#1A1A1A' }}>
-                                        <span>Total</span><span style={{ color: '#C0392B' }}>${grandTotal.toFixed(2)}</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {/* RECEIPT STEP */}
-                {step === 'receipt' && (
-                    <div style={{ display: 'flex', justifyContent: 'center' }}>
-                        <div id="receipt" style={{ background: '#fff', borderRadius: '16px', padding: '32px', maxWidth: '420px', width: '100%', border: '0.5px solid #e5e7eb' }}>
-                            <div style={{ textAlign: 'center', marginBottom: '24px', paddingBottom: '20px', borderBottom: '1px dashed #e5e7eb' }}>
-                                <div style={{ fontSize: '40px', marginBottom: '8px' }}>🌶</div>
-                                <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#1A1A1A', margin: 0 }}>Spice Road Truck</h2>
-                                <p style={{ color: '#9ca3af', fontSize: '13px', margin: '4px 0 0' }}>Atlanta, GA · Thank you for your order!</p>
-                                <div style={{ marginTop: '12px', background: '#f0fdf4', borderRadius: '8px', padding: '8px 16px', display: 'inline-block' }}>
-                                    <span style={{ fontSize: '13px', fontWeight: 700, color: '#16a34a' }}>✓ Order Confirmed</span>
-                                </div>
-                                <p style={{ fontSize: '12px', color: '#9ca3af', marginTop: '8px' }}>
-                                    Order #{orderNumber} · {orderDate}
-                                </p>
-                            </div>
-
-                            {/* Order items from saved state */}
-                            <div style={{ marginBottom: '16px' }}>
-                                {lastOrderItems.map((item, i) => (
-                                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '14px', color: '#1A1A1A', padding: '6px 0', borderBottom: '0.5px solid #f3f4f6' }}>
-                                        <span>{item.name} × {item.quantity}</span>
-                                        <span style={{ fontWeight: 600 }}>${(item.price * item.quantity).toFixed(2)}</span>
-                                    </div>
-                                ))}
-                            </div>
-
-                            <hr style={{ border: 'none', borderTop: '1px dashed #e5e7eb', margin: '12px 0' }} />
-
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '6px' }}>
-                                <span>Subtotal</span><span>${lastTotal.toFixed(2)}</span>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#6b7280', marginBottom: '12px' }}>
-                                <span>Tax (8%)</span><span>${lastTax.toFixed(2)}</span>
-                            </div>
-
-                            <hr style={{ border: 'none', borderTop: '1px dashed #e5e7eb', margin: '12px 0' }} />
-
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '18px', fontWeight: 800, color: '#1A1A1A' }}>
-                                <span>Total</span>
-                                <span style={{ color: '#C0392B' }}>${lastGrandTotal.toFixed(2)}</span>
-                            </div>
-
-                            <div style={{ marginTop: '16px', background: '#f9fafb', borderRadius: '8px', padding: '12px', fontSize: '13px', color: '#6b7280', textAlign: 'center' }}>
-                                💳 {form.card ? `Visa ending in ${form.card.replace(/\s/g, '').slice(-4)}` : 'Demo payment'}
-                            </div>
-
-                            <div style={{ marginTop: '24px', display: 'flex', gap: '12px' }}>
-                                <button onClick={handlePrint}
-                                    style={{ flex: 1, background: '#1A1A1A', color: '#fff', border: 'none', borderRadius: '10px', padding: '12px', fontSize: '14px', fontWeight: 700, cursor: 'pointer' }}>
-                                    🖨 Print Receipt
-                                </button>
-                                <Link href="/menu"
-                                    style={{ flex: 1, background: '#C0392B', color: '#fff', borderRadius: '10px', padding: '12px', fontSize: '14px', fontWeight: 700, textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                    Order More
-                                </Link>
-                            </div>
-                        </div>
-                    </div>
-                )}
-            </div>
-        </div>
+      <div className="flex min-h-[calc(100svh-4rem)] flex-col items-center justify-center px-6 pt-16 text-center">
+        <h1 className="font-display text-4xl tracking-[-0.02em] text-ink">Your order is empty</h1>
+        <p className="mt-3 text-ink-2">Add dishes from the menu to start an order</p>
+        <Link href="/menu" className={`${primaryButton} mt-8`}>See the menu</Link>
+      </div>
     );
+  }
+
+  return (
+    <div className="pt-16">
+      <PageHeader title={step === 'receipt' ? 'Order received' : 'Your order'} tone="saffron" />
+      <div className="mx-auto max-w-5xl px-6 pb-24 pt-12">
+
+        <ol className="mt-6 flex gap-6 text-sm" aria-label="Order steps">
+          {STEPS.map((s, i) => (
+            <li key={s.id} aria-current={step === s.id ? 'step' : undefined}
+              className={step === s.id ? 'font-medium text-ink' : 'text-ink-3'}>
+              <span className="tabular-nums">{i + 1}</span> {s.label}
+            </li>
+          ))}
+        </ol>
+
+        {/* CART */}
+        {step === 'cart' && (
+          <div className="mt-10 grid gap-12 lg:grid-cols-[1fr_340px]">
+            <div>
+              <h2 className="mb-2 text-base font-medium text-ink">
+                {totalItems} {totalItems === 1 ? 'item' : 'items'}
+              </h2>
+              <ul className="border-t border-line">
+                {items.map((item) => (
+                  <li key={item.id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line py-4">
+                    <div className="min-w-0 flex-1 basis-48">
+                      <p className="text-base font-medium text-ink">{item.name}</p>
+                      <p className="text-sm tabular-nums text-ink-3">{money(item.price)} each</p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button onClick={() => updateQuantity(item.id, item.quantity - 1)} aria-label={`Remove one ${item.name}`} className={stepButton}>
+                        <Minus {...iconProps} />
+                      </button>
+                      <span className="w-8 text-center text-[15px] tabular-nums text-ink">{item.quantity}</span>
+                      <button onClick={() => updateQuantity(item.id, item.quantity + 1)} disabled={item.quantity >= MAX_QUANTITY}
+                        aria-label={`Add one more ${item.name}`} className={stepButton}>
+                        <Plus {...iconProps} />
+                      </button>
+                    </div>
+                    <p className="w-20 text-right text-[15px] font-medium tabular-nums text-ink">{money(item.price * item.quantity)}</p>
+                    <button onClick={() => removeItem(item.id)} aria-label={`Remove ${item.name}`}
+                      className="flex h-9 w-9 items-center justify-center rounded-control text-ink-3 transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised hover:text-ink">
+                      <X {...iconProps} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <Link href="/menu" className="mt-6 inline-block text-[15px] font-medium text-accent transition-colors duration-150 ease-[var(--ease-out)] hover:text-accent-strong">
+                Add more dishes
+              </Link>
+            </div>
+
+            <div className="lg:sticky lg:top-24 lg:self-start">
+              <Ticket title="Order summary" lines={items} subtotal={total} tax={estimatedTax} total={estimatedTotal} taxEstimated>
+                {tooManyLines && (
+                  <p role="alert" className="mt-4 flex items-start gap-2 text-[13px] text-negative">
+                    <TriangleAlert size={16} strokeWidth={1.5} className="mt-px shrink-0" />
+                    An order can have at most {MAX_LINES} different dishes. Remove {items.length - MAX_LINES} to continue
+                  </p>
+                )}
+                <button onClick={() => setStep('details')} disabled={tooManyLines} className={`${primaryButton} mt-5 w-full`}>
+                  Continue
+                </button>
+              </Ticket>
+            </div>
+          </div>
+        )}
+
+        {/* DETAILS */}
+        {step === 'details' && (
+          <div className="mt-10 grid gap-12 lg:grid-cols-[1fr_340px]">
+            <form onSubmit={placeOrder} className="flex max-w-lg flex-col gap-5">
+              <label className="text-sm text-ink-2">
+                Full name
+                <input className={`${fieldClass} mt-1`} value={form.name} required maxLength={60} autoComplete="name"
+                  onChange={(e) => setForm({ ...form, name: e.target.value })} />
+              </label>
+              <label className="text-sm text-ink-2">
+                Email
+                <input className={`${fieldClass} mt-1`} type="email" value={form.email} required autoComplete="email"
+                  onChange={(e) => setForm({ ...form, email: e.target.value })} />
+              </label>
+
+              <p className="rounded-control border border-line bg-raised px-4 py-3 text-sm text-ink-2">
+                You pay when you pick up your order
+              </p>
+
+              {error && (
+                <p role="alert" className="flex items-start gap-2 text-[13px] text-negative">
+                  <TriangleAlert size={16} strokeWidth={1.5} className="mt-px shrink-0" /> {error}
+                </p>
+              )}
+
+              <div className="flex gap-3">
+                <button type="button" onClick={() => { setError(''); setStep('cart'); }} className={secondaryButton}>Back</button>
+                <button type="submit" disabled={loading} className={`${primaryButton} flex-1`}>
+                  {loading ? 'Placing order' : 'Place order'}
+                </button>
+              </div>
+            </form>
+
+            <div className="lg:sticky lg:top-24 lg:self-start">
+              <Ticket title="Order summary" lines={items} subtotal={total} tax={estimatedTax} total={estimatedTotal} taxEstimated />
+            </div>
+          </div>
+        )}
+
+        {/* CONFIRMATION */}
+        {step === 'receipt' && placed && (
+          <div className="mt-10 max-w-md">
+            <div id="receipt" className="rounded-card border border-line bg-card p-6">
+              <p className="font-mono text-xs text-ink-3">Spice Road Truck, Atlanta, GA</p>
+              <Rule />
+              <p className="text-sm text-ink-2">Order number</p>
+              <p className="mt-1 font-mono text-3xl tabular-nums text-ink">{placed.orderNumber}</p>
+              <p className="mt-1 text-[13px] text-ink-3">{placed.placedAt}</p>
+              <Rule />
+              <ul className="space-y-2 text-[14px]">
+                {placed.items.map((line, i) => (
+                  <li key={i} className="flex justify-between gap-3">
+                    <span className="text-ink">{line.name} <span className="text-ink-3">x {line.quantity}</span></span>
+                    <span className="tabular-nums text-ink-2">{money(line.price * line.quantity)}</span>
+                  </li>
+                ))}
+              </ul>
+              <Rule />
+              <div className="space-y-1 text-[13px] text-ink-2">
+                <div className="flex justify-between"><span>Subtotal</span><span className="tabular-nums">{money(placed.subtotal)}</span></div>
+                <div className="flex justify-between"><span>Tax</span><span className="tabular-nums">{money(placed.tax)}</span></div>
+              </div>
+              <Rule />
+              <div className="flex justify-between text-lg font-medium text-ink">
+                <span>Total</span><span className="tabular-nums">{money(placed.grandTotal)}</span>
+              </div>
+              <p className="mt-4 text-sm text-ink-2">Pay at pickup</p>
+            </div>
+
+            <div className="mt-6 flex gap-3 print:hidden">
+              <button onClick={() => window.print()} className={secondaryButton}>
+                <Printer {...iconProps} /> Print receipt
+              </button>
+              <Link href="/menu" className={primaryButton}>Back to menu</Link>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }

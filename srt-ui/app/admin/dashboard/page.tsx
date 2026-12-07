@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { signOut, fetchAuthSession } from 'aws-amplify/auth';
 import '../../../lib/auth';
 import { useRouter } from 'next/navigation';
+import { Plus, Printer, RefreshCw, X } from 'lucide-react';
 
 interface Dish {
     id: string;
@@ -27,7 +28,8 @@ interface Order {
     orderNumber: string;
     customerName: string;
     customerEmail: string;
-    cardLast4: string;
+    cardLast4?: string | null;
+    paymentStatus?: string | null;
     items: OrderItem[];
     subtotal: number;
     tax: number;
@@ -37,7 +39,9 @@ interface Order {
     status: string;
 }
 
-const API = 'https://api.spiceroadtruck.com';
+const API = process.env.NEXT_PUBLIC_API_URL || 'https://api.spiceroadtruck.com';
+
+const emptyForm = { name: '', description: '', price: '', category: '', imageUrl: '' };
 
 // Attaches the Cognito ID token (carries the cognito:groups claim the API authorizes on).
 const authFetch = async (url: string, init: RequestInit = {}) => {
@@ -50,12 +54,135 @@ const authFetch = async (url: string, init: RequestInit = {}) => {
     });
 };
 
-const STATUS_COLORS: Record<string, { bg: string; color: string }> = {
-    NEW: { bg: 'rgba(59,130,246,0.2)', color: '#60a5fa' },
-    PREPARING: { bg: 'rgba(234,179,8,0.2)', color: '#facc15' },
-    READY: { bg: 'rgba(34,197,94,0.2)', color: '#4ade80' },
-    COMPLETED: { bg: 'rgba(156,163,175,0.2)', color: '#9ca3af' },
+/** Turns an HTTP error answer into an exception, so a rejected change is never shown as saved. */
+const ensureOk = (res: Response): Response => {
+    if (!res.ok) throw new Error(`Request failed with status ${res.status}`);
+    return res;
 };
+
+/** Dish ids look like "dish-26", and the number is the printed-menu order. */
+const dishOrder = (dish: Dish): number => {
+    const n = parseInt((dish.id ?? '').replace(/\D/g, ''), 10);
+    return Number.isNaN(n) ? Number.MAX_SAFE_INTEGER : n;
+};
+
+const STATUS_DOT: Record<string, string> = {
+    NEW: 'bg-accent',
+    HELD: 'bg-ink-3',
+    PREPARING: 'bg-[#b45309]',
+    READY: 'bg-positive',
+    COMPLETED: 'bg-ink-3',
+    CANCELLED: 'bg-negative',
+};
+
+const STATUS_LABEL: Record<string, string> = {
+    NEW: 'New',
+    HELD: 'Held',
+    PREPARING: 'Preparing',
+    READY: 'Ready',
+    COMPLETED: 'Completed',
+    CANCELLED: 'Cancelled',
+};
+
+const iconProps = { size: 16, strokeWidth: 1.5 } as const;
+const money = (value: number) => `$${value.toFixed(2)}`;
+
+const fieldClass =
+    'h-10 w-full rounded-control border border-line bg-page px-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none';
+const primaryButton =
+    'inline-flex h-10 items-center justify-center gap-2 rounded-control bg-accent px-5 text-sm font-medium text-white transition-colors duration-150 ease-[var(--ease-out)] hover:bg-accent-strong disabled:opacity-60';
+const secondaryButton =
+    'inline-flex h-10 items-center justify-center gap-2 rounded-control border border-line bg-card px-4 text-sm font-medium text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised';
+const smallButton =
+    'inline-flex h-8 items-center rounded-control border border-line bg-card px-3 text-[13px] text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised';
+const thClass = 'px-4 py-3 text-left text-xs font-medium text-ink-3';
+const tdClass = 'px-4 py-3 text-sm';
+
+function StatusLabel({ status }: { status: string }) {
+    return (
+        <span className="inline-flex items-center gap-2 text-[13px] text-ink">
+            <span className={`h-2 w-2 rounded-full ${STATUS_DOT[status] ?? 'bg-ink-3'}`} />
+            {STATUS_LABEL[status] ?? status}
+        </span>
+    );
+}
+
+const paymentLabel = (order: Order): string | null =>
+    order.paymentStatus === 'PAID' ? 'Paid' : order.paymentStatus === 'UNPAID' ? 'Unpaid, due at pickup' : null;
+
+/** The receipt keeps inline styles on purpose: it is copied into a print window that has no site stylesheet. */
+function OrderModal({ order, onClose }: { order: Order; onClose: () => void }) {
+    const handlePrint = () => {
+        const printContent = document.getElementById('print-receipt');
+        if (!printContent) return;
+        const win = window.open('', '_blank');
+        if (!win) return;
+        win.document.write(`
+            <html>
+            <head>
+                <title>Receipt ${order.orderNumber}</title>
+                <style>body { font-family: 'Courier New', monospace; width: 300px; margin: 0 auto; padding: 20px; }</style>
+            </head>
+            <body>${printContent.innerHTML}</body>
+            </html>
+        `);
+        win.document.close();
+        win.print();
+        win.close();
+    };
+
+    const row: React.CSSProperties = { display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' };
+    const rule = <hr style={{ border: 'none', borderTop: '1px dashed #bbb', margin: '12px 0' }} />;
+    const payment = paymentLabel(order);
+
+    return (
+        <div onClick={onClose} className="fixed inset-0 z-[1000] flex items-center justify-center bg-ink/50 p-4">
+            <div onClick={(e) => e.stopPropagation()} className="max-h-[90vh] overflow-y-auto">
+                <div className="mb-2 flex justify-end">
+                    <button onClick={onClose} className={`${secondaryButton} h-9`}>
+                        <X {...iconProps} /> Close
+                    </button>
+                </div>
+
+                <div id="print-receipt" style={{ background: '#fff', width: '320px', fontFamily: "'Courier New', monospace", padding: '24px 20px', color: '#111' }}>
+                    <div style={{ textAlign: 'center', marginBottom: '12px' }}>
+                        <div style={{ fontSize: '18px', fontWeight: 700 }}>SPICE ROAD TRUCK</div>
+                        <div style={{ fontSize: '11px', color: '#555', marginTop: '2px' }}>Atlanta, GA</div>
+                    </div>
+                    {rule}
+                    <div style={row}><span>Order</span><span style={{ fontWeight: 700 }}>{order.orderNumber}</span></div>
+                    <div style={row}><span>Date</span><span>{order.orderDate}</span></div>
+                    <div style={row}><span>Time</span><span>{order.orderTime}</span></div>
+                    <div style={row}><span>Customer</span><span>{order.customerName}</span></div>
+                    {rule}
+                    {order.items?.map((item, i) => (
+                        <div key={i} style={{ ...row, padding: '4px 0' }}>
+                            <span>{item.name} x{item.quantity}</span>
+                            <span>{money(item.price * item.quantity)}</span>
+                        </div>
+                    ))}
+                    {rule}
+                    <div style={row}><span>Subtotal</span><span>{money(order.subtotal ?? 0)}</span></div>
+                    <div style={row}><span>Tax</span><span>{money(order.tax ?? 0)}</span></div>
+                    <div style={{ ...row, fontSize: '15px', fontWeight: 700, color: '#111', padding: '8px 0 0' }}>
+                        <span>Total</span><span>{money(order.grandTotal ?? 0)}</span>
+                    </div>
+                    {rule}
+                    {payment && <div style={row}><span>Payment</span><span>{payment}</span></div>}
+                    {order.cardLast4 && <div style={row}><span>Card</span><span>···· {order.cardLast4}</span></div>}
+                    <div style={row}><span>Order status</span><span style={{ fontWeight: 700 }}>{STATUS_LABEL[order.status] ?? order.status}</span></div>
+                    <div style={{ textAlign: 'center', marginTop: '16px', fontSize: '11px', color: '#555' }}>
+                        Thank you<br />spiceroadtruck.com
+                    </div>
+                </div>
+
+                <button onClick={handlePrint} className={`${primaryButton} mt-3 w-[320px]`}>
+                    <Printer {...iconProps} /> Print receipt
+                </button>
+            </div>
+        </div>
+    );
+}
 
 export default function AdminDashboard() {
     const router = useRouter();
@@ -69,7 +196,7 @@ export default function AdminDashboard() {
     const [showForm, setShowForm] = useState(false);
     const [editingDish, setEditingDish] = useState<Dish | null>(null);
     const [isNewCategory, setIsNewCategory] = useState(false);
-    const [form, setForm] = useState({ name: '', description: '', price: '', category: '', imageUrl: '' });
+    const [form, setForm] = useState(emptyForm);
     const [uniqueCategories, setUniqueCategories] = useState<string[]>([]);
 
     // Orders state
@@ -86,6 +213,7 @@ export default function AdminDashboard() {
 
     useEffect(() => {
         checkAuthAndLoad();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const checkAuthAndLoad = async () => {
@@ -107,10 +235,11 @@ export default function AdminDashboard() {
         setLoading(true);
         try {
             const res = await fetch(`${API}/srt/v1/dishes`);
-            const data = await res.json();
-            setDishes(data);
-            const cats = [...new Set(data.map((d: Dish) => d.category).filter(Boolean))] as string[];
-            setUniqueCategories(cats);
+            const data: unknown = await res.json();
+            const list: Dish[] = Array.isArray(data) ? data : [];
+            list.sort((a, b) => dishOrder(a) - dishOrder(b));
+            setDishes(list);
+            setUniqueCategories(Array.from(new Set(list.map((d) => d.category).filter(Boolean))));
         } catch {
             setError('Failed to load dishes');
         } finally {
@@ -123,9 +252,9 @@ export default function AdminDashboard() {
         try {
             const res = await authFetch(`${API}/srt/v1/orders`);
             const data = await res.json();
-            const ordersList = Array.isArray(data) ? data : [data];
-            ordersList.sort((a: Order, b: Order) => b.orderNumber?.localeCompare(a.orderNumber));
-            setOrders(ordersList.filter((o: Order) => o.orderNumber));
+            const ordersList: Order[] = Array.isArray(data) ? data : [data];
+            ordersList.sort((a, b) => (b.orderNumber ?? '').localeCompare(a.orderNumber ?? ''));
+            setOrders(ordersList.filter((o) => o.orderNumber));
         } catch {
             setError('Failed to load orders');
         } finally {
@@ -135,14 +264,14 @@ export default function AdminDashboard() {
 
     const handleStatusUpdate = async (sk: string, status: string) => {
         try {
-            await authFetch(`${API}/srt/v1/orders/${sk}/status`, {
+            ensureOk(await authFetch(`${API}/srt/v1/orders/${sk}/status`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ status }),
-            });
-            setOrders(orders.map(o => o.sk === sk ? { ...o, status } : o));
+            }));
+            setOrders(orders.map((o) => (o.sk === sk ? { ...o, status } : o)));
         } catch {
-            setError('Failed to update status');
+            setError('Failed to update the order status');
         }
     };
 
@@ -153,21 +282,31 @@ export default function AdminDashboard() {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        const body = { name: form.name, description: form.description, price: parseFloat(form.price), category: form.category, imageUrl: form.imageUrl };
+        const price = parseFloat(form.price);
+        if (!Number.isFinite(price) || price <= 0) {
+            setError('Enter a price greater than 0');
+            return;
+        }
+        const body = { name: form.name.trim(), description: form.description.trim(), price, category: form.category.trim(), imageUrl: form.imageUrl.trim() };
         try {
             if (editingDish) {
-                await authFetch(`${API}/srt/v1/dishes/${editingDish.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                ensureOk(await authFetch(`${API}/srt/v1/dishes/${editingDish.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
             } else {
-                await authFetch(`${API}/srt/v1/dishes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                ensureOk(await authFetch(`${API}/srt/v1/dishes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
             }
-            setShowForm(false);
-            setEditingDish(null);
-            setIsNewCategory(false);
-            setForm({ name: '', description: '', price: '', category: '', imageUrl: '' });
+            setError('');
+            handleCancel();
             loadDishes();
         } catch {
-            setError('Failed to save dish');
+            setError('Failed to save the dish');
         }
+    };
+
+    const openAdd = () => {
+        setEditingDish(null);
+        setIsNewCategory(false);
+        setForm(emptyForm);
+        setShowForm(true);
     };
 
     const handleEdit = (dish: Dish) => {
@@ -175,15 +314,16 @@ export default function AdminDashboard() {
         setIsNewCategory(false);
         setForm({ name: dish.name, description: dish.description, price: dish.price.toString(), category: dish.category, imageUrl: dish.imageUrl || '' });
         setShowForm(true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
     const handleDelete = async (id: string) => {
         if (!confirm('Delete this dish?')) return;
         try {
-            await authFetch(`${API}/srt/v1/dishes/${id}`, { method: 'DELETE' });
+            ensureOk(await authFetch(`${API}/srt/v1/dishes/${id}`, { method: 'DELETE' }));
             loadDishes();
         } catch {
-            setError('Failed to delete dish');
+            setError('Failed to delete the dish');
         }
     };
 
@@ -191,23 +331,11 @@ export default function AdminDashboard() {
         setShowForm(false);
         setEditingDish(null);
         setIsNewCategory(false);
-        setForm({ name: '', description: '', price: '', category: '', imageUrl: '' });
-    };
-
-    const inputStyle = {
-        background: 'rgba(255,255,255,0.06)',
-        border: '1px solid rgba(255,255,255,0.12)',
-        borderRadius: '8px',
-        padding: '10px 14px',
-        color: '#fff',
-        fontSize: '14px',
-        width: '100%',
-        outline: 'none',
-        boxSizing: 'border-box' as const,
+        setForm(emptyForm);
     };
 
     // Filtered orders
-    const filteredOrders = orders.filter(o => {
+    const filteredOrders = orders.filter((o) => {
         if (filterName && !o.customerName?.toLowerCase().includes(filterName.toLowerCase())) return false;
         if (filterCard && !o.cardLast4?.includes(filterCard)) return false;
         if (filterStatus && o.status !== filterStatus) return false;
@@ -220,446 +348,273 @@ export default function AdminDashboard() {
     // Stats
     const todayStr = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD in local time
     const anyFilterActive = filterDate || filterDateFrom || filterDateTo || filterName || filterCard || filterStatus;
-    const statsOrders = anyFilterActive ? filteredOrders : orders.filter(o => o.orderDate === todayStr);
+    const statsOrders = anyFilterActive ? filteredOrders : orders.filter((o) => o.orderDate === todayStr);
     const statsRevenue = statsOrders.reduce((sum, o) => sum + (o.grandTotal || 0), 0);
-    const preparingCount = statsOrders.filter(o => o.status === 'PREPARING').length;
-    const readyCount = statsOrders.filter(o => o.status === 'READY').length;
+    const preparingCount = statsOrders.filter((o) => o.status === 'PREPARING').length;
+    const readyCount = statsOrders.filter((o) => o.status === 'READY').length;
+    const newCount = orders.filter((o) => o.status === 'NEW').length;
 
     const statsLabel = filterDate
         ? filterDate
         : (filterDateFrom && filterDateTo)
-            ? `${filterDateFrom} → ${filterDateTo}`
+            ? `${filterDateFrom} to ${filterDateTo}`
             : filterDateFrom
                 ? `From ${filterDateFrom}`
                 : 'Today';
 
-    const OrderModal = ({ order, onClose }: { order: Order; onClose: () => void }) => {
-    const handlePrint = () => {
-        const printContent = document.getElementById('print-receipt');
-        if (!printContent) return;
-        const win = window.open('', '_blank');
-        if (!win) return;
-        win.document.write(`
-            <html>
-            <head>
-                <title>Receipt ${order.orderNumber}</title>
-                <style>
-                    body { font-family: 'Courier New', monospace; width: 300px; margin: 0 auto; padding: 20px; }
-                    .header { background: #1A1A1A; color: white; padding: 16px; text-align: center; }
-                    .logo { color: #C0392B; font-size: 20px; font-weight: 800; letter-spacing: 2px; }
-                    .sub { color: rgba(255,255,255,0.5); font-size: 10px; margin-top: 4px; }
-                    .body { padding: 16px; }
-                    .row { display: flex; justify-content: space-between; font-size: 12px; color: #333; padding: 3px 0; }
-                    .item { display: flex; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px dotted #eee; }
-                    .divider { border: none; border-top: 1px dashed #ccc; margin: 10px 0; }
-                    .total { display: flex; justify-content: space-between; font-size: 14px; font-weight: 700; padding: 8px 0 0; }
-                    .footer { text-align: center; padding: 12px; font-size: 10px; color: #999; letter-spacing: 0.5px; }
-                    .section-title { font-size: 10px; color: #999; margin-bottom: 6px; letter-spacing: 0.5px; }
-                    .barcode { display: flex; justify-content: center; gap: 2px; margin: 10px 0 4px; }
-                    .bar { background: #1A1A1A; height: 28px; }
-                </style>
-            </head>
-            <body>${printContent.innerHTML}</body>
-            </html>
-        `);
-        win.document.close();
-        win.print();
-        win.close();
-    };
-
-    const bars = [2,3,1,4,2,1,3,2,4,1,3,2,1,4,2,3,1,2,4,1,3,2,1,4,2,1,3];
-
-    return (
-        <div
-            onClick={onClose}
-            style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-            <div onClick={e => e.stopPropagation()} style={{ maxHeight: '90vh', overflowY: 'auto' }}>
-
-                {/* Close button */}
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
-                    <button onClick={onClose}
-                        style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: '8px', padding: '6px 14px', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
-                        ✕ Close
-                    </button>
-                </div>
-
-                {/* Thermal Receipt */}
-                <div id="print-receipt" style={{ background: '#fff', width: '320px', fontFamily: "'Courier New', monospace", borderRadius: '4px', overflow: 'hidden' }}>
-
-                    {/* Header */}
-                    <div style={{ background: '#1A1A1A', padding: '20px', textAlign: 'center' }}>
-                        <div style={{ color: '#C0392B', fontSize: '20px', fontWeight: 800, letterSpacing: '2px' }}>SPICE ROAD</div>
-                        <div style={{ color: 'rgba(255,255,255,0.5)', fontSize: '10px', marginTop: '4px', letterSpacing: '1px' }}>ATLANTA, GA · INDO-AMERICAN FUSION</div>
-                    </div>
-
-                    {/* Body */}
-                    <div style={{ padding: '20px' }}>
-
-                        {/* Order info */}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' }}>
-                            <span>Order #</span><span style={{ fontWeight: 700 }}>{order.orderNumber}</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' }}>
-                            <span>Date</span><span>{order.orderDate}</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' }}>
-                            <span>Time</span><span>{order.orderTime}</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' }}>
-                            <span>Customer</span><span>{order.customerName}</span>
-                        </div>
-
-                        <hr style={{ border: 'none', borderTop: '1px dashed #ccc', margin: '12px 0' }} />
-
-                        {/* Items */}
-                        <div style={{ fontSize: '10px', color: '#999', marginBottom: '8px', letterSpacing: '0.5px' }}>ITEMS ORDERED</div>
-                        {order.items?.map((item, i) => (
-                            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', padding: '5px 0', borderBottom: '1px dotted #eee', color: '#333' }}>
-                                <span>{item.name} x{item.quantity}</span>
-                                <span>${(item.price * item.quantity).toFixed(2)}</span>
-                            </div>
-                        ))}
-
-                        <hr style={{ border: 'none', borderTop: '1px dashed #ccc', margin: '12px 0' }} />
-
-                        {/* Totals */}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#555', padding: '3px 0' }}>
-                            <span>Subtotal</span><span>${order.subtotal?.toFixed(2)}</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#555', padding: '3px 0' }}>
-                            <span>Tax (8%)</span><span>${order.tax?.toFixed(2)}</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '16px', fontWeight: 700, padding: '10px 0 0', color: '#1A1A1A' }}>
-                            <span>TOTAL</span><span>${order.grandTotal?.toFixed(2)}</span>
-                        </div>
-
-                        <hr style={{ border: 'none', borderTop: '1px dashed #ccc', margin: '12px 0' }} />
-
-                        {/* Payment */}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' }}>
-                            <span>Card</span><span>VISA ···· {order.cardLast4}</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' }}>
-                            <span>Status</span>
-                            <span style={{ color: '#2ecc71', fontWeight: 700 }}>APPROVED</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#333', padding: '3px 0' }}>
-                            <span>Order Status</span>
-                            <span style={{ fontWeight: 700 }}>{order.status}</span>
-                        </div>
-
-                        {/* Barcode */}
-                        <div style={{ display: 'flex', justifyContent: 'center', gap: '2px', margin: '16px 0 4px' }}>
-                            {bars.map((w, i) => (
-                                <div key={i} style={{ background: '#1A1A1A', height: '32px', width: `${w}px` }} />
-                            ))}
-                        </div>
-                        <div style={{ fontSize: '9px', color: '#ccc', textAlign: 'center' }}>
-                            {order.orderNumber}-{order.orderDate?.replace(/-/g, '')}-{order.cardLast4}
-                        </div>
-                    </div>
-
-                    {/* Footer */}
-                    <div style={{ textAlign: 'center', padding: '12px 20px 20px', fontSize: '10px', color: '#999', letterSpacing: '0.5px', borderTop: '1px dashed #eee' }}>
-                        THANK YOU FOR YOUR ORDER!<br />
-                        spiceroadtruck.com
-                    </div>
-                </div>
-
-                {/* Print button below receipt */}
-                <button onClick={handlePrint}
-                    style={{ width: '320px', marginTop: '10px', background: '#1A1A1A', color: '#fff', border: 'none', borderRadius: '8px', padding: '12px', fontSize: '13px', fontWeight: 700, cursor: 'pointer', letterSpacing: '0.5px' }}>
-                    🖨 Print Receipt
-                </button>
-            </div>
-        </div>
-    );
-};
-
     if (!authChecked) {
         return (
-            <div style={{ minHeight: '100vh', background: '#111', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: '16px' }}>
-                <div style={{ width: '40px', height: '40px', border: '3px solid rgba(255,255,255,0.1)', borderTop: '3px solid #C0392B', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
-                <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: '14px' }}>Verifying access...</p>
-                <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+            <div className="flex min-h-[calc(100svh-4rem)] items-center justify-center pt-16">
+                <p className="text-sm text-ink-3">Checking access</p>
             </div>
         );
     }
 
-    return (
-        <div style={{ minHeight: '100vh', background: '#111', color: '#fff', padding: '2rem' }}>
+    const stats = [
+        { label: `${statsLabel} orders`, value: String(statsOrders.length) },
+        { label: 'Preparing', value: String(preparingCount) },
+        { label: 'Ready', value: String(readyCount) },
+        { label: `${statsLabel} revenue`, value: money(statsRevenue) },
+    ];
 
-            {/* Header */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <img src="/images/logo/srt-logo-dark.svg" width={40} height={40} alt="SRT" />
-                    <div>
-                        <h1 style={{ margin: 0, fontSize: '20px', fontWeight: 600 }}>Admin Dashboard</h1>
-                        <p style={{ margin: 0, fontSize: '13px', color: 'rgba(255,255,255,0.4)' }}>Spice Road Truck</p>
+    return (
+        <div className="pt-16">
+            <div className="mx-auto max-w-[1440px] px-6 pb-24 pt-10">
+
+                {/* Header */}
+                <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+                    <h1 className="font-display text-4xl tracking-[-0.02em] text-ink">Dashboard</h1>
+                    <div className="flex gap-3">
+                        {activeTab === 'dishes' && (
+                            <button onClick={openAdd} className={primaryButton}><Plus {...iconProps} /> Add dish</button>
+                        )}
+                        {activeTab === 'orders' && (
+                            <button onClick={loadOrders} className={secondaryButton}><RefreshCw {...iconProps} /> Refresh</button>
+                        )}
+                        <button onClick={handleLogout} className={secondaryButton}>Log out</button>
                     </div>
                 </div>
-                <div style={{ display: 'flex', gap: '12px' }}>
-                    {activeTab === 'dishes' && (
-                        <button onClick={() => { setEditingDish(null); setIsNewCategory(false); setForm({ name: '', description: '', price: '', category: '', imageUrl: '' }); setShowForm(true); }}
-                            style={{ background: '#C0392B', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px 20px', cursor: 'pointer', fontWeight: 600 }}>
-                            + Add Dish
+
+                {/* Tabs */}
+                <div className="mb-8 flex border-b border-line" role="tablist">
+                    {(['dishes', 'orders'] as const).map((tab) => (
+                        <button key={tab} role="tab" aria-selected={activeTab === tab} onClick={() => setActiveTab(tab)}
+                            className={`-mb-px flex h-11 items-center gap-2 border-b-2 px-5 text-sm transition-colors duration-150 ease-[var(--ease-out)] ${
+                                activeTab === tab ? 'border-accent font-medium text-ink' : 'border-transparent text-ink-3 hover:text-ink'
+                            }`}>
+                            {tab === 'dishes' ? 'Dishes' : 'Orders'}
+                            {tab === 'orders' && newCount > 0 && (
+                                <span className="font-mono text-xs tabular-nums text-accent">{newCount} new</span>
+                            )}
                         </button>
-                    )}
-                    {activeTab === 'orders' && (
-                        <button onClick={loadOrders}
-                            style={{ background: 'rgba(255,255,255,0.08)', color: '#fff', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px', padding: '10px 20px', cursor: 'pointer' }}>
-                            ↻ Refresh
-                        </button>
-                    )}
-                    <button onClick={handleLogout}
-                        style={{ background: 'rgba(255,255,255,0.08)', color: '#fff', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px', padding: '10px 20px', cursor: 'pointer' }}>
-                        Logout
-                    </button>
+                    ))}
                 </div>
-            </div>
 
-            {/* Tabs */}
-            <div style={{ display: 'flex', borderBottom: '1px solid rgba(255,255,255,0.08)', marginBottom: '1.5rem' }}>
-                {(['dishes', 'orders'] as const).map(tab => (
-                    <button key={tab} onClick={() => setActiveTab(tab)}
-                        style={{ padding: '12px 24px', background: 'none', border: 'none', cursor: 'pointer', fontSize: '14px', fontWeight: 600, color: activeTab === tab ? '#fff' : 'rgba(255,255,255,0.4)', borderBottom: activeTab === tab ? '2px solid #C0392B' : '2px solid transparent', marginBottom: '-1px' }}>
-                        {tab === 'dishes' ? '🍽️ Dishes' : '📦 Orders'}
-                        {tab === 'orders' && orders.filter(o => o.status === 'NEW').length > 0 && (
-                            <span style={{ marginLeft: '6px', background: '#C0392B', color: '#fff', borderRadius: '10px', padding: '1px 7px', fontSize: '11px' }}>
-                                {orders.filter(o => o.status === 'NEW').length}
-                            </span>
-                        )}
-                    </button>
-                ))}
-            </div>
+                {error && <p role="alert" className="mb-6 text-[13px] text-negative">{error}</p>}
 
-            {error && <p style={{ color: '#E74C3C', marginBottom: '1rem' }}>{error}</p>}
-
-            {/* DISHES TAB */}
-            {activeTab === 'dishes' && (
-                <>
-                    {showForm && (
-                        <div style={{ background: '#1E1E1E', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '12px', padding: '1.5rem', marginBottom: '2rem' }}>
-                            <h2 style={{ margin: '0 0 1.5rem', fontSize: '16px' }}>{editingDish ? 'Edit Dish' : 'Add New Dish'}</h2>
-                            <form onSubmit={handleSubmit} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                                <input style={inputStyle} placeholder="Dish name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required />
-                                <input style={inputStyle} placeholder="Price (e.g. 7.99)" value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} required type="number" step="0.01" />
-                                <select style={inputStyle} value={isNewCategory ? '__new__' : form.category}
-                                    onChange={e => {
-                                        if (e.target.value === '__new__') { setIsNewCategory(true); setForm({ ...form, category: '' }); }
-                                        else { setIsNewCategory(false); setForm({ ...form, category: e.target.value }); }
-                                    }}>
-                                    <option value="">Select category</option>
-                                    {uniqueCategories.map(c => <option key={c} value={c}>{c}</option>)}
-                                    <option value="__new__">+ Add new category...</option>
-                                </select>
+                {/* DISHES TAB */}
+                {activeTab === 'dishes' && (
+                    <>
+                        {showForm && (
+                            <form onSubmit={handleSubmit} className="mb-8 grid gap-4 rounded-panel border border-line bg-card p-6 sm:grid-cols-2">
+                                <h2 className="text-base font-medium text-ink sm:col-span-2">{editingDish ? 'Edit dish' : 'Add dish'}</h2>
+                                <label className="text-xs text-ink-2">
+                                    Name
+                                    <input className={`${fieldClass} mt-1`} value={form.name} required onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                                </label>
+                                <label className="text-xs text-ink-2">
+                                    Price
+                                    <input className={`${fieldClass} mt-1 tabular-nums`} type="number" step="0.01" min="0.01" value={form.price} required
+                                        onChange={(e) => setForm({ ...form, price: e.target.value })} />
+                                </label>
+                                <label className="text-xs text-ink-2">
+                                    Category
+                                    <select className={`${fieldClass} mt-1`} value={isNewCategory ? '__new__' : form.category}
+                                        onChange={(e) => {
+                                            if (e.target.value === '__new__') { setIsNewCategory(true); setForm({ ...form, category: '' }); }
+                                            else { setIsNewCategory(false); setForm({ ...form, category: e.target.value }); }
+                                        }}>
+                                        <option value="">Select a category</option>
+                                        {uniqueCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                                        <option value="__new__">New category</option>
+                                    </select>
+                                </label>
                                 {isNewCategory ? (
-                                    <input style={inputStyle} placeholder="Type new category name" value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} required autoFocus />
+                                    <label className="text-xs text-ink-2">
+                                        New category name
+                                        <input className={`${fieldClass} mt-1`} value={form.category} required autoFocus onChange={(e) => setForm({ ...form, category: e.target.value })} />
+                                    </label>
                                 ) : (
-                                    <input style={inputStyle} placeholder="Image URL (optional)" value={form.imageUrl} onChange={e => setForm({ ...form, imageUrl: e.target.value })} />
+                                    <label className="text-xs text-ink-2">
+                                        Image URL
+                                        <input className={`${fieldClass} mt-1`} placeholder="Optional" value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} />
+                                    </label>
                                 )}
                                 {isNewCategory && (
-                                    <input style={{ ...inputStyle, gridColumn: '1 / -1' }} placeholder="Image URL (optional)" value={form.imageUrl} onChange={e => setForm({ ...form, imageUrl: e.target.value })} />
+                                    <label className="text-xs text-ink-2 sm:col-span-2">
+                                        Image URL
+                                        <input className={`${fieldClass} mt-1`} placeholder="Optional" value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} />
+                                    </label>
                                 )}
-                                <textarea style={{ ...inputStyle, gridColumn: '1 / -1', minHeight: '80px', resize: 'vertical' }} placeholder="Description" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} required />
-                                <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '12px' }}>
-                                    <button type="submit" style={{ background: '#C0392B', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px 24px', cursor: 'pointer', fontWeight: 600 }}>
-                                        {editingDish ? 'Update Dish' : 'Add Dish'}
-                                    </button>
-                                    <button type="button" onClick={handleCancel} style={{ background: 'rgba(255,255,255,0.08)', color: '#fff', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px', padding: '10px 24px', cursor: 'pointer' }}>
-                                        Cancel
-                                    </button>
+                                <label className="text-xs text-ink-2 sm:col-span-2">
+                                    Description
+                                    <textarea className={`${fieldClass} mt-1 h-24 py-2`} value={form.description} required onChange={(e) => setForm({ ...form, description: e.target.value })} />
+                                </label>
+                                <div className="flex gap-3 sm:col-span-2">
+                                    <button type="submit" className={primaryButton}>{editingDish ? 'Update dish' : 'Add dish'}</button>
+                                    <button type="button" onClick={handleCancel} className={secondaryButton}>Cancel</button>
                                 </div>
                             </form>
-                        </div>
-                    )}
-
-                    {loading ? (
-                        <p style={{ color: 'rgba(255,255,255,0.4)' }}>Loading dishes...</p>
-                    ) : (
-                        <div style={{ background: '#1E1E1E', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '12px', overflow: 'hidden' }}>
-                            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                                <thead>
-                                    <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                                        <th style={{ padding: '14px 16px', textAlign: 'left', fontSize: '12px', color: 'rgba(255,255,255,0.4)', fontWeight: 500 }}>ID</th>
-                                        <th style={{ padding: '14px 16px', textAlign: 'left', fontSize: '12px', color: 'rgba(255,255,255,0.4)', fontWeight: 500 }}>NAME</th>
-                                        <th style={{ padding: '14px 16px', textAlign: 'left', fontSize: '12px', color: 'rgba(255,255,255,0.4)', fontWeight: 500 }}>CATEGORY</th>
-                                        <th style={{ padding: '14px 16px', textAlign: 'left', fontSize: '12px', color: 'rgba(255,255,255,0.4)', fontWeight: 500 }}>PRICE</th>
-                                        <th style={{ padding: '14px 16px', textAlign: 'left', fontSize: '12px', color: 'rgba(255,255,255,0.4)', fontWeight: 500 }}>ACTIONS</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {dishes.map((dish, i) => (
-                                        <tr key={dish.id} style={{ borderBottom: i < dishes.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none' }}>
-                                            <td style={{ padding: '14px 16px', fontSize: '13px', color: 'rgba(255,255,255,0.4)' }}>{dish.id}</td>
-                                            <td style={{ padding: '14px 16px', fontSize: '14px' }}>{dish.name}</td>
-                                            <td style={{ padding: '14px 16px' }}>
-                                                <span style={{ background: 'rgba(192,57,43,0.2)', color: '#E67E22', padding: '3px 10px', borderRadius: '20px', fontSize: '12px' }}>
-                                                    {dish.category}
-                                                </span>
-                                            </td>
-                                            <td style={{ padding: '14px 16px', fontSize: '14px', fontWeight: 500 }}>${dish.price.toFixed(2)}</td>
-                                            <td style={{ padding: '14px 16px', display: 'flex', gap: '8px' }}>
-                                                <button onClick={() => handleEdit(dish)} style={{ background: 'rgba(255,255,255,0.08)', color: '#fff', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '6px', padding: '6px 14px', cursor: 'pointer', fontSize: '13px' }}>Edit</button>
-                                                <button onClick={() => handleDelete(dish.id)} style={{ background: 'rgba(192,57,43,0.15)', color: '#E74C3C', border: '1px solid rgba(192,57,43,0.3)', borderRadius: '6px', padding: '6px 14px', cursor: 'pointer', fontSize: '13px' }}>Delete</button>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
-                </>
-            )}
-
-            {/* ORDERS TAB */}
-            {activeTab === 'orders' && (
-                <>
-                    {/* Stats */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px', marginBottom: '1.5rem' }}>
-                        {[
-                            { label: `${statsLabel} Orders`, value: statsOrders.length, color: '#C0392B' },
-                            { label: 'Preparing', value: preparingCount, color: '#facc15' },
-                            { label: 'Ready', value: readyCount, color: '#4ade80' },
-                            { label: `${statsLabel} Revenue`, value: `$${statsRevenue.toFixed(2)}`, color: '#C0392B' },
-                        ].map((stat, i) => (
-                            <div key={i} style={{ background: '#1E1E1E', borderRadius: '10px', padding: '16px', border: '1px solid rgba(255,255,255,0.06)' }}>
-                                <div style={{ fontSize: '22px', fontWeight: 700, color: stat.color }}>{stat.value}</div>
-                                <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginTop: '4px' }}>{stat.label}</div>
-                            </div>
-                        ))}
-                    </div>
-
-                    {/* Filters */}
-                    <div style={{ display: 'flex', gap: '10px', marginBottom: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                        <input
-                            style={{ ...inputStyle, width: '180px' }}
-                            placeholder="Search by name..."
-                            value={filterName}
-                            onChange={e => setFilterName(e.target.value)}
-                        />
-                        <input
-                            style={{ ...inputStyle, width: '130px' }}
-                            placeholder="Card last 4..."
-                            value={filterCard}
-                            onChange={e => setFilterCard(e.target.value)}
-                            maxLength={4}
-                        />
-                        <select
-                            style={{ ...inputStyle, width: '140px' }}
-                            value={filterStatus}
-                            onChange={e => setFilterStatus(e.target.value)}>
-                            <option value="">All Status</option>
-                            <option value="NEW">New</option>
-                            <option value="PREPARING">Preparing</option>
-                            <option value="READY">Ready</option>
-                            <option value="COMPLETED">Completed</option>
-                        </select>
-
-                        <span style={{ color: 'rgba(255,255,255,0.2)', fontSize: '13px' }}>|</span>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)' }}>Date</span>
-                            <input
-                                style={{ ...inputStyle, width: '150px' }}
-                                type="date"
-                                value={filterDate}
-                                onChange={e => { setFilterDate(e.target.value); setFilterDateFrom(''); setFilterDateTo(''); }}
-                            />
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)' }}>Range</span>
-                            <input
-                                style={{ ...inputStyle, width: '150px' }}
-                                type="date"
-                                value={filterDateFrom}
-                                onChange={e => { setFilterDateFrom(e.target.value); setFilterDate(''); }}
-                            />
-                            <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)' }}>to</span>
-                            <input
-                                style={{ ...inputStyle, width: '150px' }}
-                                type="date"
-                                value={filterDateTo}
-                                onChange={e => { setFilterDateTo(e.target.value); setFilterDate(''); }}
-                            />
-                        </div>
-
-                        {(filterName || filterCard || filterDate || filterStatus || filterDateFrom || filterDateTo) && (
-                            <button
-                                onClick={() => { setFilterName(''); setFilterCard(''); setFilterDate(''); setFilterStatus(''); setFilterDateFrom(''); setFilterDateTo(''); }}
-                                style={{ background: 'rgba(255,255,255,0.06)', color: '#fff', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '10px 16px', cursor: 'pointer', fontSize: '13px' }}>
-                                Clear Filters
-                            </button>
                         )}
-                    </div>
 
-                    {ordersLoading ? (
-                        <p style={{ color: 'rgba(255,255,255,0.4)' }}>Loading orders...</p>
-                    ) : filteredOrders.length === 0 ? (
-                        <div style={{ textAlign: 'center', padding: '3rem', color: 'rgba(255,255,255,0.3)' }}>
-                            <div style={{ fontSize: '48px', marginBottom: '12px' }}>📦</div>
-                            <p>No orders found</p>
-                        </div>
-                    ) : (
-                        <div style={{ background: '#1E1E1E', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '12px', overflow: 'hidden' }}>
-                            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                                <thead>
-                                    <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                                        {['ORDER #', 'NAME', 'ITEMS', 'TOTAL', 'CARD', 'DATE', 'STATUS', 'ACTIONS'].map(h => (
-                                            <th key={h} style={{ padding: '12px 14px', textAlign: 'left', fontSize: '11px', color: 'rgba(255,255,255,0.4)', fontWeight: 600, letterSpacing: '0.5px' }}>{h}</th>
-                                        ))}
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {filteredOrders.map((order, i) => {
-                                        const statusStyle = STATUS_COLORS[order.status] || STATUS_COLORS.NEW;
-                                        return (
-                                            <tr key={order.sk} style={{ borderBottom: i < filteredOrders.length - 1 ? '1px solid rgba(255,255,255,0.04)' : 'none' }}>
-                                                <td style={{ padding: '12px 14px', fontSize: '13px', color: '#C0392B', fontWeight: 700 }}>{order.orderNumber}</td>
-                                                <td style={{ padding: '12px 14px', fontSize: '13px' }}>
-                                                    <div>{order.customerName}</div>
-                                                    <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)' }}>{order.customerEmail}</div>
-                                                </td>
-                                                <td style={{ padding: '12px 14px', fontSize: '13px', color: 'rgba(255,255,255,0.6)' }}>
-                                                    {order.items?.length || 0} item{(order.items?.length || 0) !== 1 ? 's' : ''}
-                                                </td>
-                                                <td style={{ padding: '12px 14px', fontSize: '13px', fontWeight: 700 }}>${(order.grandTotal || 0).toFixed(2)}</td>
-                                                <td style={{ padding: '12px 14px', fontSize: '13px', color: 'rgba(255,255,255,0.5)' }}>••• {order.cardLast4}</td>
-                                                <td style={{ padding: '12px 14px', fontSize: '12px', color: 'rgba(255,255,255,0.5)' }}>
-                                                    <div>{order.orderDate}</div>
-                                                    <div>{order.orderTime}</div>
-                                                </td>
-                                                <td style={{ padding: '12px 14px' }}>
-                                                    <span style={{ background: statusStyle.bg, color: statusStyle.color, padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 700 }}>
-                                                        {order.status}
-                                                    </span>
-                                                </td>
-                                                <td style={{ padding: '12px 14px', display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                                    <button
-                                                        onClick={() => setViewingOrder(order)}
-                                                        style={{ background: 'rgba(255,255,255,0.06)', color: '#fff', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '6px', padding: '5px 10px', cursor: 'pointer', fontSize: '12px', whiteSpace: 'nowrap' }}>
-                                                        View Bill
-                                                    </button>
-                                                    <select value={order.status} onChange={e => handleStatusUpdate(order.sk, e.target.value)}
-                                                        style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '6px', padding: '5px 8px', color: '#fff', fontSize: '12px', cursor: 'pointer', outline: 'none' }}>
-                                                        <option value="NEW">New</option>
-                                                        <option value="PREPARING">Preparing</option>
-                                                        <option value="READY">Ready</option>
-                                                        <option value="COMPLETED">Completed</option>
-                                                    </select>
+                        {loading ? (
+                            <p className="text-sm text-ink-3">Loading dishes</p>
+                        ) : (
+                            <div className="overflow-x-auto rounded-card border border-line bg-card">
+                                <table className="w-full border-collapse">
+                                    <thead>
+                                        <tr className="border-b border-line">
+                                            <th className={thClass}>ID</th>
+                                            <th className={thClass}>Name</th>
+                                            <th className={thClass}>Category</th>
+                                            <th className={`${thClass} text-right`}>Price</th>
+                                            <th className={thClass}><span className="sr-only">Actions</span></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {dishes.map((dish) => (
+                                            <tr key={dish.id} className="border-b border-line last:border-0">
+                                                <td className={`${tdClass} font-mono text-xs text-ink-3`}>{dish.id}</td>
+                                                <td className={`${tdClass} text-ink`}>{dish.name}</td>
+                                                <td className={`${tdClass} text-ink-2`}>{dish.category}</td>
+                                                <td className={`${tdClass} text-right tabular-nums text-ink`}>{money(dish.price)}</td>
+                                                <td className={tdClass}>
+                                                    <div className="flex justify-end gap-2">
+                                                        <button onClick={() => handleEdit(dish)} className={smallButton}>Edit</button>
+                                                        <button onClick={() => handleDelete(dish.id)} className={`${smallButton} text-negative`}>Delete</button>
+                                                    </div>
                                                 </td>
                                             </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
-                </>
-            )}
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </>
+                )}
 
-            {viewingOrder && <OrderModal order={viewingOrder} onClose={() => setViewingOrder(null)} />}
+                {/* ORDERS TAB */}
+                {activeTab === 'orders' && (
+                    <>
+                        <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
+                            {stats.map((stat) => (
+                                <div key={stat.label} className="rounded-card border border-line bg-card p-5">
+                                    <p className="text-3xl font-medium tabular-nums text-ink">{stat.value}</p>
+                                    <p className="mt-1 text-[13px] text-ink-3">{stat.label}</p>
+                                </div>
+                            ))}
+                        </div>
+
+                        <div className="mb-6 flex flex-wrap items-end gap-3">
+                            <label className="text-xs text-ink-2">
+                                Name
+                                <input className={`${fieldClass} mt-1 w-44`} value={filterName} onChange={(e) => setFilterName(e.target.value)} />
+                            </label>
+                            <label className="text-xs text-ink-2">
+                                Card last 4
+                                <input className={`${fieldClass} mt-1 w-28 tabular-nums`} value={filterCard} maxLength={4} onChange={(e) => setFilterCard(e.target.value)} />
+                            </label>
+                            <label className="text-xs text-ink-2">
+                                Status
+                                <select className={`${fieldClass} mt-1 w-36`} value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+                                    <option value="">All</option>
+                                    <option value="NEW">New</option>
+                                    <option value="PREPARING">Preparing</option>
+                                    <option value="READY">Ready</option>
+                                    <option value="COMPLETED">Completed</option>
+                                </select>
+                            </label>
+                            <label className="text-xs text-ink-2">
+                                Date
+                                <input className={`${fieldClass} mt-1 w-40`} type="date" value={filterDate}
+                                    onChange={(e) => { setFilterDate(e.target.value); setFilterDateFrom(''); setFilterDateTo(''); }} />
+                            </label>
+                            <label className="text-xs text-ink-2">
+                                From
+                                <input className={`${fieldClass} mt-1 w-40`} type="date" value={filterDateFrom}
+                                    onChange={(e) => { setFilterDateFrom(e.target.value); setFilterDate(''); }} />
+                            </label>
+                            <label className="text-xs text-ink-2">
+                                To
+                                <input className={`${fieldClass} mt-1 w-40`} type="date" value={filterDateTo}
+                                    onChange={(e) => { setFilterDateTo(e.target.value); setFilterDate(''); }} />
+                            </label>
+                            {anyFilterActive && (
+                                <button
+                                    onClick={() => { setFilterName(''); setFilterCard(''); setFilterDate(''); setFilterStatus(''); setFilterDateFrom(''); setFilterDateTo(''); }}
+                                    className={secondaryButton}>
+                                    Clear filters
+                                </button>
+                            )}
+                        </div>
+
+                        {ordersLoading ? (
+                            <p className="text-sm text-ink-3">Loading orders</p>
+                        ) : filteredOrders.length === 0 ? (
+                            <p className="py-16 text-center text-ink-3">No orders found</p>
+                        ) : (
+                            <div className="overflow-x-auto rounded-card border border-line bg-card">
+                                <table className="w-full border-collapse">
+                                    <thead>
+                                        <tr className="border-b border-line">
+                                            {['Order', 'Customer', 'Items', 'Total', 'Card', 'Placed', 'Status', ''].map((h, i) => (
+                                                <th key={i} className={thClass}>{h || <span className="sr-only">Actions</span>}</th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filteredOrders.map((order) => (
+                                            <tr key={order.sk} className="border-b border-line last:border-0">
+                                                <td className={`${tdClass} font-mono font-medium tabular-nums text-ink`}>{order.orderNumber}</td>
+                                                <td className={tdClass}>
+                                                    <div className="text-ink">{order.customerName}</div>
+                                                    <div className="text-xs text-ink-3">{order.customerEmail}</div>
+                                                </td>
+                                                <td className={`${tdClass} tabular-nums text-ink-2`}>{order.items?.length || 0}</td>
+                                                <td className={`${tdClass} font-medium tabular-nums text-ink`}>{money(order.grandTotal || 0)}</td>
+                                                <td className={`${tdClass} tabular-nums text-ink-3`}>{order.cardLast4 ? `···· ${order.cardLast4}` : ''}</td>
+                                                <td className={`${tdClass} text-xs tabular-nums text-ink-2`}>
+                                                    <div>{order.orderDate}</div>
+                                                    <div className="text-ink-3">{order.orderTime}</div>
+                                                </td>
+                                                <td className={tdClass}><StatusLabel status={order.status} /></td>
+                                                <td className={tdClass}>
+                                                    <div className="flex items-center justify-end gap-2">
+                                                        <button onClick={() => setViewingOrder(order)} className={`${smallButton} whitespace-nowrap`}>View bill</button>
+                                                        <select aria-label={`Status of ${order.orderNumber}`} value={order.status}
+                                                            onChange={(e) => handleStatusUpdate(order.sk, e.target.value)}
+                                                            className="h-8 rounded-control border border-line bg-card px-2 text-[13px] text-ink focus:border-accent focus:outline-none">
+                                                            {!['NEW', 'PREPARING', 'READY', 'COMPLETED'].includes(order.status) && (
+                                                                <option value={order.status} disabled>{STATUS_LABEL[order.status] ?? order.status}</option>
+                                                            )}
+                                                            <option value="NEW">New</option>
+                                                            <option value="PREPARING">Preparing</option>
+                                                            <option value="READY">Ready</option>
+                                                            <option value="COMPLETED">Completed</option>
+                                                        </select>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </>
+                )}
+
+                {viewingOrder && <OrderModal order={viewingOrder} onClose={() => setViewingOrder(null)} />}
+            </div>
         </div>
     );
 }

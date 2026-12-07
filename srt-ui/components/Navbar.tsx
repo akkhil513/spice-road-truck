@@ -1,14 +1,41 @@
 'use client';
 
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Menu, X } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { Check, KeyRound, LayoutDashboard, LogOut, Menu, TriangleAlert, X } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
-import { useRouter } from 'next/navigation';
+
+const LINKS = [
+    { href: '/', label: 'Home' },
+    { href: '/menu', label: 'Menu' },
+    { href: '/catering', label: 'Catering' },
+    { href: '/contact', label: 'Contact' },
+];
+
+const MIN_PASSWORD_LENGTH = 8;
+
+const iconProps = { size: 16, strokeWidth: 1.5 } as const;
+
+const linkClass = (active: boolean) =>
+    `px-3 h-9 inline-flex items-center rounded-control text-[15px] font-medium transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised ${
+        active ? 'text-ink' : 'text-ink-2 hover:text-ink'
+    }`;
+
+const menuItemClass =
+    'flex w-full h-9 items-center gap-2 rounded-control px-3 text-sm text-ink text-left transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised';
+
+const inputClass =
+    'w-full h-10 rounded-control border border-line bg-page px-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none';
+
+function getInitials(name: string): string {
+    if (!name) return 'A';
+    if (name.includes('@')) return name[0].toUpperCase();
+    return name.split(' ').map((part) => part[0]).join('').toUpperCase().slice(0, 2);
+}
 
 export default function Navbar() {
     const [isOpen, setIsOpen] = useState(false);
-    const [visitors, setVisitors] = useState<number>(0);
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [showPasswordModal, setShowPasswordModal] = useState(false);
     const [pwForm, setPwForm] = useState({ current: '', newPw: '', confirm: '' });
@@ -17,28 +44,9 @@ export default function Navbar() {
     const [pwLoading, setPwLoading] = useState(false);
     const { isAdmin, logout, userName } = useAuth();
     const router = useRouter();
+    const pathname = usePathname();
     const dropdownRef = useRef<HTMLDivElement>(null);
 
-    const links = [
-        { href: '/', label: 'Home' },
-        { href: '/menu', label: 'Menu' },
-        { href: '/order', label: 'Order Online' },
-        { href: '/catering', label: 'Catering' },
-        { href: '/contact', label: 'Contact' },
-    ];
-
-    useEffect(() => {
-        let isMounted = true;
-        fetch('https://api.counterapi.dev/v1/spiceroadtruck/visits/up')
-            .then((res) => res.json())
-            .then((data) => {
-                if (isMounted) setVisitors(typeof data.count === 'number' ? data.count : 0);
-            })
-            .catch(() => { if (isMounted) setVisitors(0); });
-        return () => { isMounted = false; };
-    }, []);
-
-    // Close dropdown when clicking outside
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
             if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
@@ -51,6 +59,7 @@ export default function Navbar() {
 
     const handleLogout = async () => {
         setDropdownOpen(false);
+        setIsOpen(false);
         await logout();
         router.push('/');
     };
@@ -64,253 +73,176 @@ export default function Navbar() {
             setPwError('New passwords do not match');
             return;
         }
-        if (pwForm.newPw.length < 8) {
-            setPwError('Password must be at least 8 characters');
+        if (pwForm.newPw.length < MIN_PASSWORD_LENGTH) {
+            setPwError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
             return;
         }
 
         setPwLoading(true);
         try {
             const { updatePassword } = await import('aws-amplify/auth');
-            await updatePassword({
-                oldPassword: pwForm.current,
-                newPassword: pwForm.newPw,
-            });
-            setPwSuccess('Password updated successfully!');
+            await updatePassword({ oldPassword: pwForm.current, newPassword: pwForm.newPw });
+            setPwSuccess('Password updated');
             setPwForm({ current: '', newPw: '', confirm: '' });
             setTimeout(() => {
                 setShowPasswordModal(false);
                 setPwSuccess('');
             }, 2000);
-        } catch (err: any) {
-            setPwError(err.message || 'Failed to update password');
+        } catch (err: unknown) {
+            setPwError(err instanceof Error && err.message ? err.message : 'Could not update the password');
         } finally {
             setPwLoading(false);
         }
     };
 
-    // Get initials from email or name
-    const getInitials = (name: string) => {
-        if (!name) return 'A';
-        // If it's an email, take first letter before @
-        if (name.includes('@')) return name[0].toUpperCase();
-        return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
-    };
+    const displayName = userName.includes('@') ? userName.split('@')[0] : userName;
 
     return (
-        <nav className="fixed top-0 left-0 right-0 z-50">
+        <nav className="fixed inset-x-0 top-0 z-50 border-b border-line bg-page">
+            <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
+                <Link href="/" className="flex items-center gap-3">
+                    <img src="/images/logo/srt-logo-dark.svg" alt="" className="h-10 w-auto" />
+                    <span className="hidden text-[17px] font-medium text-ink sm:block">Spice Road Truck</span>
+                </Link>
 
-            {/* Top bar */}
-            <div className="bg-[#C0392B] py-1 px-4 flex justify-center items-center gap-4">
-                <span className="text-white text-[11px] tracking-wide">
-                    👥 {visitors.toLocaleString()} visitors
-                </span>
-                <span className="text-white/40 text-[11px]">|</span>
-                <span className="text-white text-[11px] tracking-wide">
-                    🌶 Now Serving Atlanta
-                </span>
-            </div>
+                {/* Desktop */}
+                <div className="hidden items-center gap-1 md:flex">
+                    {LINKS.map((link) => (
+                        <Link key={link.href} href={link.href} aria-current={pathname === link.href ? 'page' : undefined}
+                            className={linkClass(pathname === link.href)}>
+                            {link.label}
+                        </Link>
+                    ))}
 
-            {/* Main navbar */}
-            <div className="bg-[#1A1A1A] shadow-lg">
-                <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
-                    <Link href="/" className="flex items-center gap-2">
-                        <img src="/images/logo/srt-logo-dark.svg" alt="Spice Road Truck" width={44} height={44} className="rounded-lg" />
-                        <span className="text-white font-bold text-lg hidden sm:block">Spice Road Truck</span>
+                    <Link href="/order"
+                        className="ml-3 inline-flex h-9 items-center rounded-control bg-accent px-4 text-[15px] font-medium text-white transition-colors duration-150 ease-[var(--ease-out)] hover:bg-accent-strong">
+                        Order online
                     </Link>
 
-                    {/* Desktop */}
-                    <div className="hidden md:flex items-center gap-3">
-                        {links.map((link) => (
-                            <Link key={link.href} href={link.href}
-                                className="text-gray-300 hover:text-[#E67E22] transition-colors duration-200 font-medium px-2">
-                                {link.label}
-                            </Link>
-                        ))}
+                    {isAdmin ? (
+                        <div ref={dropdownRef} className="relative ml-2">
+                            <button
+                                onClick={() => setDropdownOpen(!dropdownOpen)}
+                                aria-label="Account menu"
+                                aria-expanded={dropdownOpen}
+                                className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-raised text-xs font-medium text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-card">
+                                {getInitials(userName)}
+                            </button>
 
-                        <Link href="/order"
-                            className="bg-[#C0392B] hover:bg-[#E67E22] text-white px-4 py-2 rounded-full font-semibold transition-colors duration-200">
-                            Order Now
-                        </Link>
-
-                        {/* Admin avatar dropdown or Admin button */}
-                        {isAdmin ? (
-                            <div ref={dropdownRef} style={{ position: 'relative' }}>
-                                <button
-                                    onClick={() => setDropdownOpen(!dropdownOpen)}
-                                    style={{
-                                        width: '36px', height: '36px', borderRadius: '50%',
-                                        background: '#C0392B', color: '#fff', border: '2px solid rgba(255,255,255,0.2)',
-                                        cursor: 'pointer', fontSize: '13px', fontWeight: 700,
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        transition: 'border-color 0.2s',
-                                    }}>
-                                    {getInitials(userName)}
-                                </button>
-
-                                {dropdownOpen && (
-                                    <div style={{
-                                        position: 'absolute', top: '44px', right: 0,
-                                        background: '#2A2A2A', border: '1px solid rgba(255,255,255,0.1)',
-                                        borderRadius: '10px', padding: '6px', minWidth: '180px',
-                                        boxShadow: '0 8px 24px rgba(0,0,0,0.4)', zIndex: 100,
-                                    }}>
-                                        {/* User info */}
-                                        <div style={{ padding: '8px 12px', borderBottom: '1px solid rgba(255,255,255,0.08)', marginBottom: '4px' }}>
-                                            <div style={{ fontSize: '12px', fontWeight: 600, color: '#fff' }}>
-                                                {userName.includes('@') ? userName.split('@')[0] : userName}
-                                            </div>
-                                            <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)' }}>Administrator</div>
-                                        </div>
-
-                                        <Link href="/admin/dashboard"
-                                            onClick={() => setDropdownOpen(false)}
-                                            style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', color: '#fff', textDecoration: 'none', fontSize: '13px', borderRadius: '6px', transition: 'background 0.15s' }}
-                                            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
-                                            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-                                            📊 Dashboard
-                                        </Link>
-
-                                        <button
-                                            onClick={() => { setDropdownOpen(false); setShowPasswordModal(true); }}
-                                            style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', color: '#fff', background: 'none', border: 'none', width: '100%', textAlign: 'left', fontSize: '13px', cursor: 'pointer', borderRadius: '6px' }}
-                                            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
-                                            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-                                            🔑 Change Password
-                                        </button>
-
-                                        <button
-                                            onClick={handleLogout}
-                                            style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', color: '#E74C3C', background: 'none', border: 'none', width: '100%', textAlign: 'left', fontSize: '13px', cursor: 'pointer', borderRadius: '6px', transition: 'background 0.15s' }}
-                                            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(231,76,60,0.1)')}
-                                            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-                                            🚪 Logout
-                                        </button>
+                            {dropdownOpen && (
+                                <div className="absolute right-0 top-11 z-[100] min-w-[200px] rounded-card border border-line bg-card p-1 shadow-[0_8px_24px_rgba(0,0,0,0.06)]">
+                                    <div className="mb-1 border-b border-line px-3 py-2">
+                                        <div className="text-[13px] font-medium text-ink">{displayName}</div>
+                                        <div className="text-xs text-ink-3">Administrator</div>
                                     </div>
-                                )}
-                            </div>
-                        ) : (
-                            <Link href="/admin"
-                                className="text-gray-500 hover:text-white border border-gray-700 hover:border-gray-500 px-3 py-2 rounded-full text-sm transition-colors duration-200">
-                                Admin
-                            </Link>
-                        )}
-                    </div>
 
-                    <button className="md:hidden text-white" onClick={() => setIsOpen(!isOpen)}>
-                        {isOpen ? <X size={24} /> : <Menu size={24} />}
-                    </button>
+                                    <Link href="/admin/dashboard" onClick={() => setDropdownOpen(false)} className={menuItemClass}>
+                                        <LayoutDashboard {...iconProps} className="text-ink-2" /> Dashboard
+                                    </Link>
+                                    <button onClick={() => { setDropdownOpen(false); setShowPasswordModal(true); }} className={menuItemClass}>
+                                        <KeyRound {...iconProps} className="text-ink-2" /> Change password
+                                    </button>
+                                    <button onClick={handleLogout} className={menuItemClass}>
+                                        <LogOut {...iconProps} className="text-ink-2" /> Log out
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    ) : (
+                        <Link href="/admin" className="ml-1 inline-flex h-9 items-center px-3 text-sm text-ink-3 transition-colors duration-150 ease-[var(--ease-out)] hover:text-ink">
+                            Admin
+                        </Link>
+                    )}
                 </div>
 
-                {/* Mobile menu */}
-                {isOpen && (
-                    <div className="md:hidden border-t border-gray-700 px-4 py-4 flex flex-col gap-4">
-                        {links.map((link) => (
-                            <Link key={link.href} href={link.href}
-                                className="text-gray-300 hover:text-[#E67E22] transition-colors font-medium py-1"
-                                onClick={() => setIsOpen(false)}>
-                                {link.label}
-                            </Link>
-                        ))}
-                        <Link href="/order"
-                            className="bg-[#C0392B] text-white px-4 py-2 rounded-full font-semibold text-center"
-                            onClick={() => setIsOpen(false)}>
-                            Order Now
+                <button className="flex h-9 w-9 items-center justify-center rounded-control text-ink hover:bg-raised md:hidden"
+                    onClick={() => setIsOpen(!isOpen)} aria-label={isOpen ? 'Close menu' : 'Open menu'} aria-expanded={isOpen}>
+                    {isOpen ? <X size={20} strokeWidth={1.5} /> : <Menu size={20} strokeWidth={1.5} />}
+                </button>
+            </div>
+
+            {/* Mobile menu */}
+            {isOpen && (
+                <div className="flex flex-col gap-1 border-t border-line bg-page px-6 py-4 md:hidden">
+                    {LINKS.map((link) => (
+                        <Link key={link.href} href={link.href} onClick={() => setIsOpen(false)}
+                            aria-current={pathname === link.href ? 'page' : undefined}
+                            className={`${linkClass(pathname === link.href)} h-11 px-0`}>
+                            {link.label}
                         </Link>
-                        {isAdmin ? (
-                            <>
-                                <Link href="/admin/dashboard"
-                                    className="text-gray-300 font-medium py-1"
-                                    onClick={() => setIsOpen(false)}>
-                                    📊 Dashboard
-                                </Link>
-                                <button onClick={handleLogout}
-                                    className="text-left text-red-400 font-medium py-1 bg-none border-none cursor-pointer">
-                                    🚪 Logout
-                                </button>
-                            </>
-                        ) : (
-                            <Link href="/admin"
-                                className="text-gray-400 border border-gray-700 px-4 py-2 rounded-full text-sm text-center"
-                                onClick={() => setIsOpen(false)}>
-                                Admin
+                    ))}
+                    <Link href="/order" onClick={() => setIsOpen(false)}
+                        className="mt-2 inline-flex h-11 items-center justify-center rounded-control bg-accent text-[15px] font-medium text-white hover:bg-accent-strong">
+                        Order online
+                    </Link>
+                    {isAdmin ? (
+                        <>
+                            <Link href="/admin/dashboard" onClick={() => setIsOpen(false)} className="mt-2 flex h-11 items-center gap-2 text-[15px] text-ink-2">
+                                <LayoutDashboard {...iconProps} /> Dashboard
                             </Link>
-                        )}
-                    </div>
-                )}
+                            <button onClick={handleLogout} className="flex h-11 items-center gap-2 text-left text-[15px] text-ink-2">
+                                <LogOut {...iconProps} /> Log out
+                            </button>
+                        </>
+                    ) : (
+                        <Link href="/admin" onClick={() => setIsOpen(false)} className="mt-2 flex h-11 items-center text-sm text-ink-3">
+                            Admin
+                        </Link>
+                    )}
+                </div>
+            )}
 
-                {/* Change Password Modal */}
-                {showPasswordModal && (
-                    <div
-                        onClick={() => setShowPasswordModal(false)}
-                        style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', zIndex: 200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-                        <div
-                            onClick={e => e.stopPropagation()}
-                            style={{ background: '#2A2A2A', borderRadius: '16px', padding: '2rem', width: '100%', maxWidth: '400px', border: '1px solid rgba(255,255,255,0.1)' }}>
+            {/* Change password */}
+            {showPasswordModal && (
+                <div onClick={() => setShowPasswordModal(false)}
+                    className="fixed inset-0 z-[200] flex items-center justify-center bg-ink/40 p-4">
+                    <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="pw-title"
+                        className="w-full max-w-[400px] rounded-panel border border-line bg-card p-6">
+                        <div className="mb-6 flex items-center justify-between">
+                            <h2 id="pw-title" className="text-lg font-medium text-ink">Change password</h2>
+                            <button onClick={() => setShowPasswordModal(false)} aria-label="Close"
+                                className="flex h-8 w-8 items-center justify-center rounded-control text-ink-3 hover:bg-raised hover:text-ink">
+                                <X size={16} strokeWidth={1.5} />
+                            </button>
+                        </div>
 
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                                <h2 style={{ color: '#fff', fontSize: '18px', fontWeight: 700, margin: 0 }}>Change Password</h2>
-                                <button onClick={() => setShowPasswordModal(false)}
-                                    style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', fontSize: '20px' }}>✕</button>
+                        <form onSubmit={handleChangePassword} className="flex flex-col gap-4">
+                            <div>
+                                <label htmlFor="pw-current" className="mb-1 block text-xs text-ink-2">Current password</label>
+                                <input id="pw-current" type="password" autoComplete="current-password" required className={inputClass}
+                                    value={pwForm.current} onChange={(e) => setPwForm({ ...pwForm, current: e.target.value })} />
+                            </div>
+                            <div>
+                                <label htmlFor="pw-new" className="mb-1 block text-xs text-ink-2">New password</label>
+                                <input id="pw-new" type="password" autoComplete="new-password" required className={inputClass}
+                                    placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                                    value={pwForm.newPw} onChange={(e) => setPwForm({ ...pwForm, newPw: e.target.value })} />
+                            </div>
+                            <div>
+                                <label htmlFor="pw-confirm" className="mb-1 block text-xs text-ink-2">Confirm new password</label>
+                                <input id="pw-confirm" type="password" autoComplete="new-password" required className={inputClass}
+                                    value={pwForm.confirm} onChange={(e) => setPwForm({ ...pwForm, confirm: e.target.value })} />
                             </div>
 
-                            <form onSubmit={handleChangePassword} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                <div>
-                                    <label style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', display: 'block', marginBottom: '6px' }}>Current Password</label>
-                                    <input
-                                        type="password"
-                                        value={pwForm.current}
-                                        onChange={e => setPwForm({ ...pwForm, current: e.target.value })}
-                                        required
-                                        style={{ width: '100%', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '12px 14px', color: '#fff', fontSize: '14px', outline: 'none', boxSizing: 'border-box' }}
-                                        placeholder="Enter current password"
-                                    />
+                            {pwError && (
+                                <div role="alert" className="flex items-start gap-2 rounded-control border border-negative/30 bg-negative/5 px-3 py-2 text-[13px] text-negative">
+                                    <TriangleAlert size={16} strokeWidth={1.5} className="mt-px shrink-0" /> {pwError}
                                 </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', display: 'block', marginBottom: '6px' }}>New Password</label>
-                                    <input
-                                        type="password"
-                                        value={pwForm.newPw}
-                                        onChange={e => setPwForm({ ...pwForm, newPw: e.target.value })}
-                                        required
-                                        style={{ width: '100%', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '12px 14px', color: '#fff', fontSize: '14px', outline: 'none', boxSizing: 'border-box' }}
-                                        placeholder="Min 8 characters"
-                                    />
+                            )}
+                            {pwSuccess && (
+                                <div role="status" className="flex items-start gap-2 rounded-control border border-positive/30 bg-positive/5 px-3 py-2 text-[13px] text-positive">
+                                    <Check size={16} strokeWidth={1.5} className="mt-px shrink-0" /> {pwSuccess}
                                 </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', display: 'block', marginBottom: '6px' }}>Confirm New Password</label>
-                                    <input
-                                        type="password"
-                                        value={pwForm.confirm}
-                                        onChange={e => setPwForm({ ...pwForm, confirm: e.target.value })}
-                                        required
-                                        style={{ width: '100%', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '12px 14px', color: '#fff', fontSize: '14px', outline: 'none', boxSizing: 'border-box' }}
-                                        placeholder="Re-enter new password"
-                                    />
-                                </div>
+                            )}
 
-                                {pwError && (
-                                    <div style={{ background: 'rgba(231,76,60,0.1)', border: '1px solid rgba(231,76,60,0.3)', borderRadius: '8px', padding: '10px 14px', color: '#E74C3C', fontSize: '13px' }}>
-                                        ⚠️ {pwError}
-                                    </div>
-                                )}
-                                {pwSuccess && (
-                                    <div style={{ background: 'rgba(46,204,113,0.1)', border: '1px solid rgba(46,204,113,0.3)', borderRadius: '8px', padding: '10px 14px', color: '#2ecc71', fontSize: '13px' }}>
-                                        ✓ {pwSuccess}
-                                    </div>
-                                )}
-
-                                <button
-                                    type="submit"
-                                    disabled={pwLoading}
-                                    style={{ background: '#C0392B', color: '#fff', border: 'none', borderRadius: '8px', padding: '12px', fontSize: '14px', fontWeight: 700, cursor: pwLoading ? 'not-allowed' : 'pointer', opacity: pwLoading ? 0.7 : 1, marginTop: '4px' }}>
-                                    {pwLoading ? 'Updating...' : 'Update Password'}
-                                </button>
-                            </form>
-                        </div>
+                            <button type="submit" disabled={pwLoading}
+                                className="mt-1 h-10 rounded-control bg-accent text-sm font-medium text-white transition-colors duration-150 ease-[var(--ease-out)] hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-60">
+                                {pwLoading ? 'Updating' : 'Update password'}
+                            </button>
+                        </form>
                     </div>
-                )}
-            </div>
+                </div>
+            )}
         </nav>
     );
 }

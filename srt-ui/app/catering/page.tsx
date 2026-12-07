@@ -4,8 +4,7 @@ export default function CateringPage() {
   return (
     <ComingSoon
       page="Catering"
-      emoji="🎉"
-      message="Our catering booking page is coming soon! We cater weddings, corporate events, birthdays, pujas and more. Reach out directly to plan your event."
+      message="Online catering booking is not ready yet. We cater weddings, corporate events, birthdays, pujas and more. Call or email us to plan your event"
     />
   );
 }

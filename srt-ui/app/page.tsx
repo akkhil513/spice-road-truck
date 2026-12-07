@@ -1,31 +1,10 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { MapPin, Clock, ChevronRight, Star, Utensils, Users, Award, Pencil, Check, X } from 'lucide-react';
+import { ArrowRight, Check, Flame, Pencil, Plus, X } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
-
-const defaultSchedule = [
-  { day: 'Thursday', time: '11:00 AM - 7:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
-  { day: 'Friday', time: '11:00 AM - 7:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
-  { day: 'Saturday', time: '10:00 AM - 9:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
-  { day: 'Sunday', time: '1:00 PM - 6:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
-];
-
-const services = [
-  { title: 'Birthday Party', description: 'Make your birthday unforgettable with our live food truck experience.', emoji: '🎂' },
-  { title: 'Corporate Events', description: 'Impress your team and clients with bold Indo-American flavors.', emoji: '🏢' },
-  { title: 'Graduation Party', description: 'Celebrate your milestone with a feast your guests will talk about.', emoji: '🎓' },
-  { title: 'Wedding Catering', description: 'Authentic live tandoor grill catering for your special day.', emoji: '💍' },
-  { title: 'Pooja & Housewarming', description: 'Pure vegetarian live catering for religious and cultural events.', emoji: '🪔' },
-  { title: 'Private Events', description: 'Any occasion deserves great food. We bring the truck to you.', emoji: '🎉' },
-];
-
-const stats = [
-  { icon: <Utensils size={28} />, value: '50+', label: 'Menu Items' },
-  { icon: <Users size={28} />, value: '10K+', label: 'Happy Customers' },
-  { icon: <Star size={28} />, value: '4.9', label: 'Average Rating' },
-  { icon: <Award size={28} />, value: '5+', label: 'Years Serving Atlanta' },
-];
+import { getAllDishes } from '@/lib/api';
+import Reveal from '@/components/Reveal';
 
 interface ScheduleItem {
   day: string;
@@ -34,327 +13,459 @@ interface ScheduleItem {
   address: string;
 }
 
-function getWeekDates(schedule: ScheduleItem[]) {
-  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const today = new Date();
-  const todayDay = today.getDay(); // 0 = Sunday
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const SCHEDULE_KEY = 'srt-schedule';
 
-  return schedule.map(item => {
-    const itemDayIndex = days.indexOf(item.day);
-    if (itemDayIndex === -1) return { ...item, date: null, isPast: false, isToday: false };
+const defaultSchedule: ScheduleItem[] = [
+  { day: 'Thursday', time: '11:00 AM - 7:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
+  { day: 'Friday', time: '11:00 AM - 7:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
+  { day: 'Saturday', time: '10:00 AM - 9:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
+  { day: 'Sunday', time: '1:00 PM - 6:00 PM', location: 'North Georgia Premium Outlet', address: 'Near LOFT Outlet' },
+];
 
-    const diff = itemDayIndex - todayDay;
-    const date = new Date(today);
-    date.setDate(today.getDate() + diff);
+const services = [
+  { title: 'Birthday party', description: 'A live food truck for your party' },
+  { title: 'Corporate events', description: 'Indo-American street food for your team and clients' },
+  { title: 'Graduation party', description: 'Food for a graduation celebration' },
+  { title: 'Wedding catering', description: 'Live tandoor grill catering for your wedding' },
+  { title: 'Pooja and housewarming', description: 'Pure vegetarian live catering for religious and cultural events' },
+  { title: 'Private events', description: 'We bring the truck to you, for any occasion' },
+];
 
-    const isPast = diff < 0;
-    const isToday = diff === 0;
-
-    return {
-      ...item,
-      date,
-      isPast,
-      isToday,
-    };
-  });
+interface ScheduleRow {
+  item: ScheduleItem;
+  index: number;
+  date: Date | null;
+  isToday: boolean;
+  order: number;
 }
+
+function isScheduleItem(value: unknown): value is ScheduleItem {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return ['day', 'time', 'location', 'address'].every((key) => typeof v[key] === 'string');
+}
+
+function loadSchedule(): ScheduleItem[] {
+  try {
+    const raw = localStorage.getItem(SCHEDULE_KEY);
+    if (!raw) return defaultSchedule;
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every(isScheduleItem)) return parsed;
+  } catch {
+    // Unreadable saved value: fall back to the default schedule.
+  }
+  return defaultSchedule;
+}
+
+/** Each weekday maps to its next occurrence, today included, sorted soonest first. */
+function toRows(schedule: ScheduleItem[], now: Date): ScheduleRow[] {
+  return schedule
+    .map((item, index): ScheduleRow => {
+      const dayIndex = WEEKDAYS.indexOf(item.day);
+      if (dayIndex === -1) return { item, index, date: null, isToday: false, order: 99 };
+      const diff = (dayIndex - now.getDay() + 7) % 7;
+      const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
+      return { item, index, date, isToday: diff === 0, order: diff };
+    })
+    .sort((a, b) => a.order - b.order);
+}
+
+const formatDate = (date: Date) => date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+const STRIP = [
+  'Tandoori Kebabs', 'Biryani', 'Pulav', 'Frankies', 'Momos', 'Chats', 'Kati Roll',
+  'Indo-Chinese', 'Naans and Breads', 'Burgers', 'Falooda', 'Curries',
+];
+
+interface CategoryTile {
+  name: string;
+  count: number;
+  first: number;
+}
+
+const TILE_STYLES = [
+  'bg-chili text-cream',
+  'bg-char text-cream',
+  'bg-saffron text-ink',
+  'bg-raised text-ink',
+];
+
+const fieldClass =
+  'h-10 w-full rounded-control border border-line bg-card px-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none';
+const saffronButton =
+  'inline-flex h-12 items-center justify-center gap-2 rounded-control bg-saffron px-6 text-base font-medium text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-[#e6a022]';
+const outlineLightButton =
+  'inline-flex h-12 items-center justify-center gap-2 rounded-control border border-cream/40 px-6 text-base font-medium text-cream transition-colors duration-150 ease-[var(--ease-out)] hover:bg-cream/10';
+const secondaryButton =
+  'inline-flex h-12 items-center justify-center gap-2 rounded-control border border-line bg-card px-6 text-base font-medium text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised';
+const smallButton =
+  'inline-flex h-8 items-center gap-1 rounded-control px-2 text-[13px] text-ink-2 transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised hover:text-ink';
 
 export default function Home() {
   const { isAdmin } = useAuth();
-  const [, setScrollY] = useState(0);
   const [schedule, setSchedule] = useState<ScheduleItem[]>(defaultSchedule);
+  const [now, setNow] = useState<Date | null>(null);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editForm, setEditForm] = useState<ScheduleItem | null>(null);
+  const [tiles, setTiles] = useState<CategoryTile[]>([]);
 
+  // Saved schedule and today's date are read on the client only, so the static page never shows build-time dates.
   useEffect(() => {
-    const handleScroll = () => setScrollY(window.scrollY);
-    window.addEventListener('scroll', handleScroll);
-    // Load saved schedule from localStorage
-    const saved = localStorage.getItem('srt-schedule');
-    if (saved) setSchedule(JSON.parse(saved));
-    return () => window.removeEventListener('scroll', handleScroll);
+    setSchedule(loadSchedule());
+    setNow(new Date());
   }, []);
 
-  const handleEditStart = (index: number) => {
+  // Category tiles come from the live menu. If the menu cannot load, the section is simply left out.
+  useEffect(() => {
+    let cancelled = false;
+    getAllDishes()
+      .then((dishes) => {
+        if (cancelled) return;
+        const byName = new Map<string, CategoryTile>();
+        dishes.forEach((dish, i) => {
+          const idNumber = Number((dish.id ?? '').replace(/\D/g, ''));
+          const order = Number.isFinite(idNumber) && idNumber > 0 ? idNumber : i;
+          const current = byName.get(dish.category);
+          if (current) {
+            current.count += 1;
+            current.first = Math.min(current.first, order);
+          } else {
+            byName.set(dish.category, { name: dish.category, count: 1, first: order });
+          }
+        });
+        setTiles([...byName.values()].sort((a, b) => a.first - b.first));
+      })
+      .catch(() => {
+        // Menu unavailable: no tiles are shown.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persist = (next: ScheduleItem[]) => {
+    setSchedule(next);
+    try {
+      localStorage.setItem(SCHEDULE_KEY, JSON.stringify(next));
+    } catch {
+      // Storage full or blocked: the change stays for this visit only.
+    }
+  };
+
+  const startEdit = (index: number) => {
     setEditingIndex(index);
     setEditForm({ ...schedule[index] });
   };
 
-  const handleEditSave = (index: number) => {
-    if (!editForm) return;
-    const updated = schedule.map((item, i) => i === index ? editForm : item);
-    setSchedule(updated);
-    localStorage.setItem('srt-schedule', JSON.stringify(updated));
+  const cancelEdit = () => {
     setEditingIndex(null);
     setEditForm(null);
   };
 
-  const handleEditCancel = () => {
-    setEditingIndex(null);
-    setEditForm(null);
+  const saveEdit = (index: number) => {
+    if (!editForm || !editForm.location.trim()) return;
+    persist(schedule.map((item, i) => (i === index ? editForm : item)));
+    cancelEdit();
   };
 
-  const inputStyle: React.CSSProperties = {
-    background: 'rgba(0,0,0,0.05)',
-    border: '1px solid #e5e7eb',
-    borderRadius: '6px',
-    padding: '6px 10px',
-    fontSize: '13px',
-    width: '100%',
-    outline: 'none',
-    color: '#1A1A1A',
+  const removeDay = (index: number) => {
+    if (!confirm(`Remove ${schedule[index].day} from the schedule?`)) return;
+    persist(schedule.filter((_, i) => i !== index));
   };
+
+  const addDay = () => {
+    const added: ScheduleItem = { day: 'Thursday', time: '12:00 PM - 6:00 PM', location: '', address: '' };
+    persist([...schedule, added]);
+    setEditingIndex(schedule.length);
+    setEditForm(added);
+  };
+
+  const rows: ScheduleRow[] = now
+    ? toRows(schedule, now)
+    : schedule.map((item, index) => ({ item, index, date: null, isToday: false, order: index }));
+  const nextStop = rows.find((row) => row.date !== null) ?? null;
+
+  const marquee = [...STRIP, ...STRIP];
 
   return (
-    <div className="min-h-screen">
+    <div className="pt-16">
 
       {/* HERO */}
-      <section className="relative min-h-screen bg-[#1A1A1A] flex items-center overflow-hidden">
-        <div className="absolute inset-0 opacity-10"
-          style={{ backgroundImage: `radial-gradient(circle at 20% 50%, #C0392B 0%, transparent 50%), radial-gradient(circle at 80% 20%, #E67E22 0%, transparent 40%)` }}
-        />
-        <div className="relative max-w-7xl mx-auto px-4 py-20 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+      <section className="relative overflow-hidden bg-chili text-cream">
+        <div className="bg-dots absolute inset-0" aria-hidden="true" />
+        <div className="relative mx-auto grid max-w-7xl grid-cols-1 items-center gap-12 px-6 pb-16 pt-16 lg:min-h-[calc(100svh-4rem-3.5rem)] lg:grid-cols-[1.05fr_0.95fr] lg:py-20">
           <div>
-            <div className="inline-flex items-center gap-2 bg-[#C0392B]/20 border border-[#C0392B]/40 rounded-full px-4 py-1.5 mb-6">
-              <span className="text-[#E67E22] text-sm font-semibold">🌶️ Now Serving Atlanta</span>
-            </div>
-            <h1 className="text-5xl lg:text-7xl font-black text-white leading-tight mb-4">
-              Spice Road
-              <span className="block text-[#C0392B]">Truck</span>
+            <h1 className="animate-rise font-display text-[44px] leading-[1.02] tracking-[-0.03em] sm:text-6xl lg:text-7xl">
+              Indo-American street food, grilled live in Atlanta
             </h1>
-            <p className="text-xl text-gray-300 mb-4 font-medium">Discover Indo-American Street Fusion</p>
-            <p className="text-gray-400 mb-8 leading-relaxed max-w-md">
-              The best desi food truck with bold flavors under one roof. Live tandoor grill, Frankies, wings, biryani and so much more.
+            <p className="animate-rise mt-6 max-w-[34rem] text-lg leading-[28px] text-cream/85" style={{ animationDelay: '120ms' }}>
+              Tandoor kebabs, Frankies, biryani and burgers. Order ahead or find the truck this week
             </p>
-            <div className="flex flex-wrap gap-4">
-              <Link href="/menu" className="bg-[#C0392B] hover:bg-[#E67E22] text-white px-8 py-3 rounded-full font-bold text-lg transition-all duration-300 flex items-center gap-2 shadow-lg hover:shadow-xl">
-                Explore Menu <ChevronRight size={20} />
-              </Link>
-              <Link href="/order" className="border-2 border-white/30 hover:border-[#E67E22] text-white hover:text-[#E67E22] px-8 py-3 rounded-full font-bold text-lg transition-all duration-300">
-                Order Online
-              </Link>
+            <div className="animate-rise mt-8 flex flex-wrap gap-3" style={{ animationDelay: '220ms' }}>
+              <Link href="/order" className={saffronButton}>Order online</Link>
+              <Link href="/menu" className={outlineLightButton}>See the menu</Link>
+            </div>
+
+            {/* Next stop, shaped like a ticket */}
+            <div className="min-h-[132px]">
+              {nextStop && nextStop.date && (
+                <div className="animate-rise relative mt-10 flex max-w-lg overflow-hidden rounded-card bg-cream text-ink shadow-[0_12px_32px_rgba(0,0,0,0.25)]" style={{ animationDelay: '340ms' }}>
+                  <div className="w-36 shrink-0 p-5">
+                    <p className="font-mono text-xs text-ink-3">Next stop</p>
+                    <p className="mt-2 font-display text-3xl leading-none tracking-[-0.02em]">{nextStop.item.day}</p>
+                    <p className={`mt-2 text-sm tabular-nums ${nextStop.isToday ? 'font-medium text-accent' : 'text-ink-2'}`}>
+                      {nextStop.isToday ? 'Today' : formatDate(nextStop.date)}
+                    </p>
+                  </div>
+                  <div className="relative border-l border-dashed border-ink/25">
+                    <span className="absolute -left-2 -top-2 h-4 w-4 rounded-full bg-chili" aria-hidden="true" />
+                    <span className="absolute -bottom-2 -left-2 h-4 w-4 rounded-full bg-chili" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 flex-1 p-5">
+                    <p className="text-base font-medium tabular-nums">{nextStop.item.time}</p>
+                    <p className="mt-2 text-[15px] text-ink">{nextStop.item.location}</p>
+                    <p className="mt-1 text-sm text-ink-2">{nextStop.item.address}</p>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-          <div className="hidden lg:flex justify-center items-center">
-            <img src="/images/hero/truck.png" alt="Spice Road Truck" className="w-full max-w-lg object-contain"
-              style={{ filter: 'drop-shadow(0 20px 40px rgba(192,57,43,0.6))' }} />
-          </div>
-          <div className="absolute bottom-8 left-1/2 -translate-x-1/2 animate-bounce">
-            <div className="w-6 h-10 border-2 border-white/30 rounded-full flex items-start justify-center p-1">
-              <div className="w-1 h-3 bg-white/50 rounded-full" />
+
+          {/* Truck on the road */}
+          <div className="relative">
+            <img
+              src="/images/hero/truck.png"
+              alt="Spice Road Truck"
+              className="animate-drive-in relative z-10 mx-auto h-auto w-full max-w-[560px] drop-shadow-[0_16px_16px_rgba(0,0,0,0.3)]"
+            />
+            <div className="relative -mt-3 h-6 rounded-full bg-char/80" aria-hidden="true">
+              <div className="road-dashes absolute inset-x-6 top-1/2 h-1 -translate-y-1/2 opacity-90" />
             </div>
           </div>
         </div>
       </section>
 
-      {/* STATS */}
-      <section className="bg-[#C0392B] py-12">
-        <div className="max-w-7xl mx-auto px-4 grid grid-cols-2 md:grid-cols-4 gap-8">
-          {stats.map((stat, i) => (
-            <div key={i} className="flex flex-col items-center text-white text-center">
-              <div className="mb-2 opacity-80">{stat.icon}</div>
-              <div className="text-3xl font-black">{stat.value}</div>
-              <div className="text-sm opacity-80 font-medium">{stat.label}</div>
-            </div>
+      {/* STRIP */}
+      <div className="overflow-hidden bg-saffron py-2 text-ink" aria-hidden="true">
+        <div className="animate-marquee flex w-max gap-8 whitespace-nowrap">
+          {marquee.map((label, i) => (
+            <span key={i} className="flex items-center gap-8 font-display text-sm tracking-normal">
+              {label}
+              <Flame size={14} strokeWidth={1.5} />
+            </span>
           ))}
         </div>
-      </section>
-
-      {/* TRUCK SCHEDULE */}
-<section className="py-20 bg-[#FFF8F0]">
-  <div className="max-w-7xl mx-auto px-4">
-    <div className="text-center mb-12">
-      <span className="text-[#C0392B] font-semibold text-sm uppercase tracking-widest">Find Us</span>
-      <h2 className="text-4xl font-black text-[#1A1A1A] mt-2">Weekly Schedule</h2>
-      <p className="text-gray-500 mt-2">Come find us at these locations every week</p>
-      {isAdmin && (
-        <p className="text-[#C0392B] text-xs mt-1 font-medium">
-          ✏️ Admin mode — upcoming days are editable
-        </p>
-      )}
-    </div>
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-      {getWeekDates(schedule).map((item, i) => {
-        const canEdit = isAdmin && !item.isPast;
-        const dateLabel = item.date
-          ? item.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-          : '';
-
-        return (
-          <div key={i}
-            className="bg-white rounded-2xl p-6 shadow-md hover:shadow-xl transition-shadow duration-300 border border-gray-100 relative"
-            style={{ opacity: item.isPast ? 0.5 : 1 }}>
-
-            {/* Admin edit button — only for today and upcoming */}
-            {canEdit && editingIndex !== i && (
-    <div style={{ position: 'absolute', top: '12px', right: '12px', display: 'flex', gap: '4px' }}>
-        <button
-            onClick={() => handleEditStart(i)}
-            style={{ background: 'rgba(192,57,43,0.1)', border: '1px solid rgba(192,57,43,0.3)', borderRadius: '6px', padding: '4px 8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#C0392B', fontWeight: 600 }}>
-            <Pencil size={12} /> Edit
-        </button>
-        <button
-            onClick={() => {
-                if (!confirm(`Remove ${item.day} from schedule?`)) return;
-                const newSchedule = schedule.filter((_, idx) => idx !== i);
-                setSchedule(newSchedule);
-                localStorage.setItem('srt-schedule', JSON.stringify(newSchedule));
-            }}
-            style={{ background: 'rgba(192,57,43,0.1)', border: '1px solid rgba(192,57,43,0.3)', borderRadius: '6px', padding: '4px 8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#C0392B', fontWeight: 600 }}>
-            <X size={12} />
-        </button>
-    </div>
-)}
-
-            {editingIndex === i && editForm ? (
-              /* EDIT MODE */
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div>
-                  <label style={{ fontSize: '11px', color: '#666', fontWeight: 600 }}>DAY</label>
-                  <input style={inputStyle} value={editForm.day} onChange={e => setEditForm({ ...editForm, day: e.target.value })} />
-                </div>
-                <div>
-                  <label style={{ fontSize: '11px', color: '#666', fontWeight: 600 }}>TIME</label>
-                  <input style={inputStyle} value={editForm.time} onChange={e => setEditForm({ ...editForm, time: e.target.value })} placeholder="e.g. 11:00 AM - 7:00 PM" />
-                </div>
-                <div>
-                  <label style={{ fontSize: '11px', color: '#666', fontWeight: 600 }}>LOCATION</label>
-                  <input style={inputStyle} value={editForm.location} onChange={e => setEditForm({ ...editForm, location: e.target.value })} />
-                </div>
-                <div>
-                  <label style={{ fontSize: '11px', color: '#666', fontWeight: 600 }}>ADDRESS</label>
-                  <input style={inputStyle} value={editForm.address} onChange={e => setEditForm({ ...editForm, address: e.target.value })} />
-                </div>
-                <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                  <button onClick={() => handleEditSave(i)}
-                    style={{ flex: 1, background: '#C0392B', color: '#fff', border: 'none', borderRadius: '6px', padding: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
-                    <Check size={14} /> Save
-                  </button>
-                  <button onClick={handleEditCancel}
-                    style={{ flex: 1, background: '#f3f4f6', color: '#666', border: 'none', borderRadius: '6px', padding: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
-                    <X size={14} /> Cancel
-                  </button>
-                </div>
-              </div>
-            ) : (
-              /* VIEW MODE */
-              <>
-  <div className="w-12 h-12 bg-[#C0392B]/10 rounded-xl flex items-center justify-center mb-4">
-    <span className="text-2xl">📍</span>
-  </div>
-  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '0' }}>
-    <h3 className="font-black text-[#1A1A1A] text-xl" style={{ margin: 0 }}>{item.day}</h3>
-    {item.isToday && (
-      <span style={{ background: '#2ecc71', color: '#fff', fontSize: '10px', fontWeight: 700, padding: '3px 8px', borderRadius: '20px' }}>
-        TODAY
-      </span>
-    )}
-    {item.isPast && (
-      <span style={{ background: '#ccc', color: '#fff', fontSize: '10px', fontWeight: 700, padding: '3px 8px', borderRadius: '20px' }}>
-        PAST
-      </span>
-    )}
-  </div>
-  <p style={{ fontSize: '12px', color: '#9ca3af', fontWeight: 500, marginBottom: '4px', marginTop: '2px' }}>{dateLabel}</p>
-  <div className="flex items-center gap-1 text-[#C0392B] text-sm font-semibold mb-3">
-    <Clock size={14} />
-    <span>{item.time}</span>
-  </div>
-  <p className="text-gray-700 font-medium text-sm">{item.location}</p>
-  <p className="text-gray-400 text-xs mt-1 flex items-center gap-1">
-    <MapPin size={12} />{item.address}
-  </p>
-</>
-            )}
-          </div>
-        );
-      })}
-    </div>
-
-    {/* Admin — Add/Remove buttons */}
-    {isAdmin && (
-      <div className="text-center mt-8">
-        <button
-          onClick={() => {
-            const newSchedule = [...schedule, { day: 'New Day', time: '12:00 PM - 6:00 PM', location: 'Location', address: 'Address' }];
-            setSchedule(newSchedule);
-            localStorage.setItem('srt-schedule', JSON.stringify(newSchedule));
-            setEditingIndex(newSchedule.length - 1);
-            setEditForm(newSchedule[newSchedule.length - 1]);
-          }}
-          style={{ background: '#C0392B', color: '#fff', border: 'none', borderRadius: '20px', padding: '10px 24px', cursor: 'pointer', fontWeight: 600, fontSize: '14px' }}>
-          + Add Day
-        </button>
       </div>
-    )}
-  </div>
-</section>
 
-      {/* ABOUT US */}
-      <section className="py-20 bg-[#1A1A1A]">
-        <div className="max-w-7xl mx-auto px-4 grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
-          <div className="relative">
-            <div className="bg-[#C0392B]/10 border border-[#C0392B]/20 rounded-3xl p-10 text-center">
-              <div className="text-9xl mb-6">🍛</div>
-              <blockquote className="text-gray-300 text-lg italic leading-relaxed">
-                &quot;A culinary gem in Atlanta, known for its vibrant blend of Indian fusion and authentic classics.&quot;
-              </blockquote>
-            </div>
-            <div className="absolute -top-4 -right-4 bg-[#E67E22] text-white text-xs font-bold px-3 py-1.5 rounded-full">Est. 2025</div>
-          </div>
-          <div>
-            <span className="text-[#C0392B] font-semibold text-sm uppercase tracking-widest">Our Story</span>
-            <h2 className="text-4xl font-black text-white mt-2 mb-6">About Us</h2>
-            <p className="text-gray-300 leading-relaxed mb-4">
-              Spice Road Truck is a culinary gem in Atlanta, GA, known for its vibrant blend of Indian fusion and authentic classics. We offer a unique dining experience with live tandoori oven grills and Frankies, allowing customers to customize their spice levels.
-            </p>
-            <p className="text-gray-300 leading-relaxed mb-4">
-              Our menu features both vegetarian and non-vegetarian dishes inspired by American, Asian, and Indian cuisines — ensuring there is something for everyone.
-            </p>
-            <p className="text-gray-300 leading-relaxed mb-8">
-              We also have a truck dedicated to pure vegetarian catering for events like puja, housewarmings, and corporate functions all over Atlanta.
-            </p>
-            <div className="flex gap-4">
-              <Link href="/menu" className="bg-[#C0392B] hover:bg-[#E67E22] text-white px-6 py-3 rounded-full font-semibold transition-colors">See Our Menu</Link>
-              <Link href="/catering" className="border border-white/30 hover:border-[#E67E22] text-white hover:text-[#E67E22] px-6 py-3 rounded-full font-semibold transition-colors">Book Catering</Link>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* SERVICES */}
-      <section className="py-20 bg-[#FFF8F0]">
-        <div className="max-w-7xl mx-auto px-4">
-          <div className="text-center mb-12">
-            <span className="text-[#C0392B] font-semibold text-sm uppercase tracking-widest">What We Offer</span>
-            <h2 className="text-4xl font-black text-[#1A1A1A] mt-2">Catering Services</h2>
-            <p className="text-gray-500 mt-2">We bring the flavors to your event</p>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {services.map((service, i) => (
-              <div key={i} className="bg-white rounded-2xl p-6 shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-300 border border-gray-100 group">
-                <div className="text-4xl mb-4">{service.emoji}</div>
-                <h3 className="font-black text-[#1A1A1A] text-xl mb-2 group-hover:text-[#C0392B] transition-colors">{service.title}</h3>
-                <p className="text-gray-500 text-sm leading-relaxed mb-4">{service.description}</p>
-                <Link href="/catering" className="text-[#C0392B] font-semibold text-sm flex items-center gap-1 hover:gap-2 transition-all">
-                  Request to Book <ChevronRight size={16} />
+      {/* CATEGORIES */}
+      {tiles.length > 0 && (
+        <section className="py-24">
+          <div className="mx-auto max-w-7xl px-6">
+            <Reveal>
+              <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-4xl tracking-[-0.02em] sm:text-5xl">What we serve</h2>
+                  <p className="mt-2 text-base text-ink-2">{tiles.length} categories on the menu</p>
+                </div>
+                <Link href="/menu" className="inline-flex items-center gap-1 text-[15px] font-medium text-accent transition-colors duration-150 ease-[var(--ease-out)] hover:text-accent-strong">
+                  Full menu <ArrowRight size={16} strokeWidth={1.5} />
                 </Link>
               </div>
-            ))}
+            </Reveal>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              {tiles.slice(0, 12).map((tile, i) => (
+                <Reveal key={tile.name} delay={(i % 4) * 70}>
+                  <Link
+                    href="/menu"
+                    className={`group relative flex h-40 flex-col justify-between overflow-hidden rounded-card p-5 transition-transform duration-300 ease-[var(--ease-out)] hover:-translate-y-1 ${TILE_STYLES[i % TILE_STYLES.length]}`}
+                  >
+                    <span className="font-display text-[26px] leading-[1.1] tracking-[-0.01em]">{tile.name}</span>
+                    <span className="flex items-center justify-between text-sm tabular-nums opacity-80">
+                      {tile.count} dishes
+                      <ArrowRight size={16} strokeWidth={1.5} className="transition-transform duration-300 ease-[var(--ease-out)] group-hover:translate-x-1" />
+                    </span>
+                  </Link>
+                </Reveal>
+              ))}
+            </div>
           </div>
+        </section>
+      )}
+
+      {/* SCHEDULE */}
+      <section className="bg-raised py-24">
+        <div className="mx-auto max-w-7xl px-6">
+          <Reveal>
+            <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h2 className="font-display text-4xl tracking-[-0.02em] sm:text-5xl">This week</h2>
+                <p className="mt-2 text-base text-ink-2">Where to find the truck</p>
+              </div>
+              {isAdmin && <p className="text-xs text-ink-3">Admin mode: every day is editable</p>}
+            </div>
+          </Reveal>
+
+          <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {rows.map(({ item, index, date, isToday }, i) => (
+              <li key={index}>
+                <Reveal delay={i * 70}>
+                  <div className={`relative overflow-hidden rounded-card shadow-[0_6px_16px_rgba(31,27,22,0.08)] ${isToday ? 'bg-saffron text-ink' : 'bg-card text-ink'}`}>
+                    {editingIndex === index && editForm ? (
+                      <div className="grid gap-3 p-5">
+                        <label className="text-xs text-ink-2">
+                          Day
+                          <select className={`${fieldClass} mt-1`} value={editForm.day}
+                            onChange={(e) => setEditForm({ ...editForm, day: e.target.value })}>
+                            {WEEKDAYS.map((d) => <option key={d} value={d}>{d}</option>)}
+                          </select>
+                        </label>
+                        <label className="text-xs text-ink-2">
+                          Time
+                          <input className={`${fieldClass} mt-1`} value={editForm.time} placeholder="11:00 AM - 7:00 PM"
+                            onChange={(e) => setEditForm({ ...editForm, time: e.target.value })} />
+                        </label>
+                        <label className="text-xs text-ink-2">
+                          Location
+                          <input className={`${fieldClass} mt-1`} value={editForm.location}
+                            onChange={(e) => setEditForm({ ...editForm, location: e.target.value })} />
+                        </label>
+                        <label className="text-xs text-ink-2">
+                          Address
+                          <input className={`${fieldClass} mt-1`} value={editForm.address}
+                            onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} />
+                        </label>
+                        <div className="flex gap-2">
+                          <button onClick={() => saveEdit(index)} disabled={!editForm.location.trim()}
+                            className="inline-flex h-9 items-center gap-1 rounded-control bg-accent px-4 text-sm font-medium text-white transition-colors duration-150 ease-[var(--ease-out)] hover:bg-accent-strong disabled:opacity-60">
+                            <Check size={16} strokeWidth={1.5} /> Save
+                          </button>
+                          <button onClick={cancelEdit}
+                            className="inline-flex h-9 items-center gap-1 rounded-control border border-line bg-card px-4 text-sm font-medium text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-raised">
+                            <X size={16} strokeWidth={1.5} /> Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="p-5 pb-6">
+                          <p className="font-mono text-xs opacity-70">{isToday ? 'Today' : date ? formatDate(date) : ' '}</p>
+                          <p className="mt-2 font-display text-4xl leading-none tracking-[-0.02em]">{item.day}</p>
+                        </div>
+                        <div className="relative border-t border-dashed border-ink/25">
+                          <span className="absolute -left-2 -top-2 h-4 w-4 rounded-full bg-raised" aria-hidden="true" />
+                          <span className="absolute -right-2 -top-2 h-4 w-4 rounded-full bg-raised" aria-hidden="true" />
+                        </div>
+                        <div className="p-5 pt-6">
+                          <p className="text-base font-medium tabular-nums">{item.time}</p>
+                          <p className="mt-2 text-[15px]">{item.location}</p>
+                          <p className="mt-1 text-sm opacity-70">{item.address}</p>
+                          {isAdmin && (
+                            <div className="mt-4 flex gap-1">
+                              <button onClick={() => startEdit(index)} className={smallButton}>
+                                <Pencil size={14} strokeWidth={1.5} /> Edit
+                              </button>
+                              <button onClick={() => removeDay(index)} aria-label={`Remove ${item.day}`} className={smallButton}>
+                                <X size={14} strokeWidth={1.5} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </Reveal>
+              </li>
+            ))}
+          </ul>
+
+          {isAdmin && (
+            <button onClick={addDay} className={`${secondaryButton} mt-8 h-10 text-sm`}>
+              <Plus size={16} strokeWidth={1.5} /> Add day
+            </button>
+          )}
         </div>
       </section>
 
-      {/* CTA */}
-      <section className="py-20 bg-[#C0392B]">
-        <div className="max-w-4xl mx-auto px-4 text-center">
-          <h2 className="text-4xl lg:text-5xl font-black text-white mb-4">Ready to Order?</h2>
-          <p className="text-white/80 text-lg mb-8">Browse our full menu and place your order online. Pickup ready in 30 minutes.</p>
-          <div className="flex flex-wrap gap-4 justify-center">
-            <Link href="/order" className="bg-white text-[#C0392B] hover:bg-[#FFF8F0] px-8 py-3 rounded-full font-bold text-lg transition-colors shadow-lg">Order Now</Link>
-            <Link href="/menu" className="border-2 border-white text-white hover:bg-white/10 px-8 py-3 rounded-full font-bold text-lg transition-colors">View Menu</Link>
-          </div>
+      {/* ABOUT */}
+      <section className="relative overflow-hidden bg-char py-24 text-cream">
+        <div className="bg-dots absolute inset-0" aria-hidden="true" />
+        <div className="relative mx-auto grid max-w-7xl grid-cols-1 gap-12 px-6 lg:grid-cols-[1fr_1.1fr] lg:gap-24">
+          <Reveal>
+            <h2 className="font-display text-4xl leading-[1.08] tracking-[-0.02em] sm:text-6xl">
+              A truck with a live tandoor grill
+            </h2>
+            <ul className="mt-10 grid max-w-md gap-3">
+              {['Live tandoor grill', 'Set your own spice level', 'Vegetarian and non-vegetarian dishes'].map((fact) => (
+                <li key={fact} className="flex items-center gap-3 border-b border-cream/15 pb-3 text-[17px]">
+                  <Flame size={18} strokeWidth={1.5} className="shrink-0 text-saffron" /> {fact}
+                </li>
+              ))}
+            </ul>
+          </Reveal>
+          <Reveal delay={120}>
+            <div className="max-w-[36rem] text-base leading-[26px] text-cream/80">
+              <p>
+                Spice Road Truck serves Indian fusion and authentic classics in Atlanta, GA. We cook on a live tandoor grill,
+                serve Frankies, and let you set your own spice level.
+              </p>
+              <p className="mt-4">
+                The menu has vegetarian and non-vegetarian dishes inspired by American, Asian and Indian cooking.
+              </p>
+              <p className="mt-4">
+                We also run a truck dedicated to pure vegetarian catering for events like pujas, housewarmings and corporate
+                functions across Atlanta.
+              </p>
+              <div className="mt-8 flex flex-wrap gap-3">
+                <Link href="/menu" className={saffronButton}>See the menu</Link>
+                <Link href="/catering" className={outlineLightButton}>Book catering</Link>
+              </div>
+            </div>
+          </Reveal>
         </div>
+      </section>
+
+      {/* CATERING */}
+      <section className="relative overflow-hidden bg-saffron py-24 text-ink">
+        <div className="bg-dots-dark absolute inset-0" aria-hidden="true" />
+        <div className="relative mx-auto max-w-7xl px-6">
+          <Reveal>
+            <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h2 className="font-display text-4xl tracking-[-0.02em] sm:text-5xl">Catering</h2>
+                <p className="mt-2 text-base text-ink/75">We bring the truck to your event</p>
+              </div>
+              <Link href="/catering" className="inline-flex items-center gap-1 text-[15px] font-medium text-ink underline-offset-4 hover:underline">
+                Request to book <ArrowRight size={16} strokeWidth={1.5} />
+              </Link>
+            </div>
+          </Reveal>
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {services.map((service, i) => (
+              <li key={service.title} className="flex">
+                <Reveal delay={(i % 3) * 70} className="w-full">
+                  <div className="h-full rounded-card bg-cream p-6 transition-transform duration-300 ease-[var(--ease-out)] hover:-translate-y-1">
+                    <p className="font-display text-2xl leading-[1.15] tracking-[-0.01em]">{service.title}</p>
+                    <p className="mt-2 text-[15px] leading-[22px] text-ink-2">{service.description}</p>
+                  </div>
+                </Reveal>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      {/* ORDER */}
+      <section className="relative overflow-hidden bg-chili py-24 text-cream">
+        <div className="bg-dots absolute inset-0" aria-hidden="true" />
+        <Reveal className="relative mx-auto max-w-3xl px-6 text-center">
+          <h2 className="font-display text-5xl leading-[1.05] tracking-[-0.02em] sm:text-6xl">Order ahead for pickup</h2>
+          <p className="mt-4 text-lg text-cream/85">Browse the menu and place your order online</p>
+          <div className="mt-8 flex flex-wrap justify-center gap-3">
+            <Link href="/order" className={saffronButton}>Order online</Link>
+            <Link href="/menu" className={outlineLightButton}>See the menu</Link>
+          </div>
+        </Reveal>
       </section>
 
     </div>

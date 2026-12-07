@@ -9,6 +9,16 @@ export interface Dish {
   imageUrl?: string;
 }
 
+/** Cognito ID token for admin calls. The API's JWT authorizer rejects dish writes without it. */
+async function adminHeaders(): Promise<Record<string, string>> {
+  const { fetchAuthSession } = await import('aws-amplify/auth');
+  await import('./auth');
+  const session = await fetchAuthSession();
+  const idToken = session.tokens?.idToken?.toString();
+  if (!idToken) throw new Error('Not signed in');
+  return { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` };
+}
+
 export async function getAllDishes(): Promise<Dish[]> {
   const res = await fetch(`${API_BASE}/srt/v1/dishes`, { cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to fetch dishes');
@@ -30,7 +40,7 @@ export async function getDishById(id: string): Promise<Dish> {
 export async function createDish(dish: Dish): Promise<Dish> {
   const res = await fetch(`${API_BASE}/srt/v1/dishes`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await adminHeaders(),
     body: JSON.stringify(dish),
   });
   if (!res.ok) throw new Error('Failed to create dish');
@@ -40,7 +50,7 @@ export async function createDish(dish: Dish): Promise<Dish> {
 export async function updateDish(id: string, dish: Dish): Promise<Dish> {
   const res = await fetch(`${API_BASE}/srt/v1/dishes/${id}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await adminHeaders(),
     body: JSON.stringify(dish),
   });
   if (!res.ok) throw new Error('Failed to update dish');
@@ -50,6 +60,7 @@ export async function updateDish(id: string, dish: Dish): Promise<Dish> {
 export async function deleteDish(id: string): Promise<boolean> {
   const res = await fetch(`${API_BASE}/srt/v1/dishes/${id}`, {
     method: 'DELETE',
+    headers: await adminHeaders(),
   });
   if (!res.ok) throw new Error('Failed to delete dish');
   return true;

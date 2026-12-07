@@ -4,6 +4,17 @@ import emailjs from '@emailjs/browser';
 import Link from 'next/link';
 import { Phone, Mail, MapPin, Instagram, Facebook, CheckCircle } from 'lucide-react';
 
+const PAGES = [
+    { href: '/', label: 'Home' },
+    { href: '/menu', label: 'Menu' },
+    { href: '/order', label: 'Order online' },
+    { href: '/catering', label: 'Catering' },
+    { href: '/contact', label: 'Contact' },
+];
+
+const iconProps = { size: 16, strokeWidth: 1.5 } as const;
+const footerLink = 'transition-colors duration-150 ease-[var(--ease-out)] hover:text-cream';
+
 export default function Footer() {
     const [email, setEmail] = useState('');
     const [subscribed, setSubscribed] = useState(false);
@@ -19,7 +30,7 @@ export default function Footer() {
 
     const handleSubscribe = async () => {
         if (!email || !email.includes('@')) {
-            setError('Please enter a valid email.');
+            setError('Enter a valid email address');
             return;
         }
         setError('');
@@ -60,7 +71,7 @@ export default function Footer() {
                 const errorText = getEmailJsErrorText(err);
                 console.error('EmailJS welcome template failed:', process.env.NEXT_PUBLIC_EMAILJS_WELCOME_TEMPLATE_ID);
                 console.error('EmailJS welcome error:', errorText);
-                setError(`Welcome template failed: ${errorText}`);
+                setError(`Could not send the welcome email: ${errorText}`);
                 return;
             }
 
@@ -71,57 +82,40 @@ export default function Footer() {
             console.error('EmailJS error status:', error?.status);
             console.error('EmailJS error text:', error?.text);
             console.error('EmailJS error message:', error?.message);
-            setError('Something went wrong. Please try again.');
+            setError('Something went wrong, try again');
         } finally {
             setLoading(false);
         }
     };
 
     return (
-        <footer className="bg-[#1A1A1A] text-gray-300 pt-12 pb-6">
-            <div className="max-w-7xl mx-auto px-4 grid grid-cols-1 md:grid-cols-3 gap-10">
+        <footer className="relative overflow-hidden bg-char pt-16 text-cream/70">
+            <div className="mx-auto grid max-w-7xl grid-cols-1 gap-12 px-6 md:grid-cols-3">
 
                 {/* Brand */}
                 <div>
-                    <div className="flex items-center gap-2 mb-4">
-                        <img
-                            src="/images/logo/srt-logo-dark.svg"
-                            alt="Spice Road Truck"
-                            width={44}
-                            height={44}
-                            className="rounded-lg"
-                        />
-                        <span className="text-white font-bold text-lg">Spice Road Truck</span>
+                    <div className="mb-4 flex items-center gap-3">
+                        <img src="/images/logo/srt-logo-dark.svg" alt="" className="h-10 w-auto" />
+                        <span className="text-[17px] font-medium text-cream">Spice Road Truck</span>
                     </div>
-                    <p className="text-sm leading-relaxed text-gray-400 mb-4">
-                        Bringing bold Indo-American street food fusion to Atlanta.
-                        Flavor that hits different, every single time.
+                    <p className="mb-4 max-w-sm text-sm leading-relaxed">
+                        Indo-American street food from a truck in Atlanta, Georgia.
                     </p>
-                    <div className="flex gap-4 mb-6">
-                        <a
-                            href="https://facebook.com"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-gray-400 hover:text-[#E67E22] transition-colors"
-                        >
-                            <Facebook size={20} />
+                    <div className="mb-8 flex gap-4">
+                        <a href="https://facebook.com" target="_blank" rel="noopener noreferrer" aria-label="Facebook" className={footerLink}>
+                            <Facebook size={18} strokeWidth={1.5} />
                         </a>
-                        <a
-                            href="https://instagram.com"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-gray-400 hover:text-[#E67E22] transition-colors"
-                        >
-                            <Instagram size={20} />
+                        <a href="https://instagram.com" target="_blank" rel="noopener noreferrer" aria-label="Instagram" className={footerLink}>
+                            <Instagram size={18} strokeWidth={1.5} />
                         </a>
                     </div>
 
                     {/* Newsletter */}
-                    <p className="text-sm font-semibold text-white mb-2">Stay Connected</p>
+                    <p className="mb-2 text-sm font-medium text-cream">Newsletter</p>
                     {subscribed ? (
-                        <div className="flex items-center gap-2 text-green-400 text-sm font-semibold">
-                            <CheckCircle size={16} />
-                            <span>Thanks for subscribing!</span>
+                        <div role="status" className="flex items-center gap-2 text-sm text-saffron">
+                            <CheckCircle {...iconProps} />
+                            <span>You are subscribed</span>
                         </div>
                     ) : (
                         <div className="flex flex-col gap-2">
@@ -129,51 +123,36 @@ export default function Footer() {
                                 <input
                                     type="email"
                                     value={email}
-                                    onChange={e => {
-                                        setEmail(e.target.value);
-                                        setError('');
-                                    }}
-                                    onKeyDown={e => e.key === 'Enter' && handleSubscribe()}
-                                    placeholder="Your email"
-                                    className="flex-1 bg-gray-800 text-white px-3 py-2 rounded-lg text-sm border border-gray-700 focus:outline-none focus:border-[#E67E22] transition-colors"
+                                    onChange={(e) => { setEmail(e.target.value); setError(''); }}
+                                    onKeyDown={(e) => e.key === 'Enter' && handleSubscribe()}
+                                    placeholder="Email address"
+                                    aria-label="Email address"
+                                    className="h-10 min-w-0 flex-1 rounded-control border border-cream/20 bg-cream/10 px-3 text-sm text-cream placeholder:text-cream/50 focus:border-saffron focus:outline-none"
                                 />
                                 <button
                                     onClick={handleSubscribe}
                                     disabled={loading}
-                                    className="bg-[#C0392B] hover:bg-[#E67E22] disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors flex items-center justify-center min-w-[90px]"
+                                    className="flex h-10 min-w-[96px] items-center justify-center rounded-control bg-saffron px-4 text-sm font-medium text-ink transition-colors duration-150 ease-[var(--ease-out)] hover:bg-[#e6a022] disabled:opacity-60"
                                 >
                                     {loading ? (
-                                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-ink border-t-transparent" />
                                     ) : (
                                         'Subscribe'
                                     )}
                                 </button>
                             </div>
-                            {error && (
-                                <p className="text-red-400 text-xs">{error}</p>
-                            )}
+                            {error && <p role="alert" className="text-xs text-saffron">{error}</p>}
                         </div>
                     )}
                 </div>
 
-                {/* Quick Links */}
+                {/* Pages */}
                 <div>
-                    <h3 className="text-white font-semibold text-lg mb-4">Quick Links</h3>
+                    <h3 className="mb-4 text-sm font-medium text-cream">Pages</h3>
                     <ul className="space-y-2 text-sm">
-                        {[
-                            { href: '/', label: 'Home' },
-                            { href: '/menu', label: 'Menu' },
-                            { href: '/order', label: 'Order Online' },
-                            { href: '/catering', label: 'Catering' },
-                            { href: '/contact', label: 'Contact' },
-                        ].map((link) => (
+                        {PAGES.map((link) => (
                             <li key={link.href}>
-                                <Link
-                                    href={link.href}
-                                    className="hover:text-[#E67E22] transition-colors"
-                                >
-                                    {link.label}
-                                </Link>
+                                <Link href={link.href} className={footerLink}>{link.label}</Link>
                             </li>
                         ))}
                     </ul>
@@ -181,40 +160,31 @@ export default function Footer() {
 
                 {/* Contact */}
                 <div>
-                    <h3 className="text-white font-semibold text-lg mb-4">Contact Us</h3>
+                    <h3 className="mb-4 text-sm font-medium text-cream">Contact</h3>
                     <ul className="space-y-3 text-sm">
                         <li className="flex items-start gap-2">
-                            <MapPin size={16} className="text-[#C0392B] mt-0.5 shrink-0" />
-                            <span>Atlanta, GA, USA</span>
+                            <MapPin {...iconProps} className="mt-0.5 shrink-0 text-cream/50" />
+                            <span>Atlanta, GA</span>
                         </li>
                         <li className="flex items-center gap-2">
-                            <Phone size={16} className="text-[#C0392B] shrink-0" />
-                            <a
-                                href="tel:+14699331897"
-                                className="hover:text-[#E67E22] transition-colors"
-                            >
-                                +1 469-933-1897
-                            </a>
+                            <Phone {...iconProps} className="shrink-0 text-cream/50" />
+                            <a href="tel:+14699331897" className={`${footerLink} tabular-nums`}>+1 469-933-1897</a>
                         </li>
                         <li className="flex items-center gap-2">
-                            <Mail size={16} className="text-[#C0392B] shrink-0" />
-                            <a
-                                href="mailto:contact@spiceroadtruck.com"
-                                className="hover:text-[#E67E22] transition-colors"
-                            >
-                                contact@spiceroadtruck.com
-                            </a>
+                            <Mail {...iconProps} className="shrink-0 text-cream/50" />
+                            <a href="mailto:contact@spiceroadtruck.com" className={footerLink}>contact@spiceroadtruck.com</a>
                         </li>
                     </ul>
                 </div>
 
             </div>
 
-            {/* Bottom bar */}
-            <div className="max-w-7xl mx-auto px-4 mt-10 pt-6 border-t border-gray-800 flex flex-col sm:flex-row justify-between items-center gap-2 text-xs text-gray-500">
-                <p>© 2025 Spice Road Truck. All rights reserved.</p>
-                <p>Built with ❤️ in Atlanta, GA</p>
+            <div className="mx-auto mt-12 max-w-7xl border-t border-cream/15 px-6 pt-6 text-xs text-cream/50">
+                <p suppressHydrationWarning>© {new Date().getFullYear()} Spice Road Truck</p>
             </div>
+            <p className="pointer-events-none mt-2 pb-4 select-none whitespace-nowrap text-center font-display text-[9.5vw] leading-[0.9] tracking-[-0.02em] text-cream/[0.07]" aria-hidden="true">
+                Spice Road Truck
+            </p>
         </footer>
     );
 }
